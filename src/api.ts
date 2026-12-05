@@ -116,6 +116,23 @@ export async function fetchBookBinary(bookId: number): Promise<ArrayBuffer> {
   return resp.arrayBuffer();
 }
 
+export function buildBookDownloadFilename(book: Pick<Book, 'author' | 'title' | 'format'>): string {
+  const cleanSegment = (val: string | undefined, fallback: string, maxLen: number) => {
+    const cleaned = String(val || '')
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[.\s]+|[.\s]+$/g, '')
+      .slice(0, maxLen)
+      .trim();
+    return cleaned || fallback;
+  };
+  const safeAuthor = cleanSegment(book.author, 'Unknown Author', 72);
+  const safeTitle = cleanSegment(book.title, 'Untitled Book', 110);
+  const ext = book.format === 'pdf' ? 'pdf' : 'epub';
+  return `${safeAuthor} - ${safeTitle}.${ext}`;
+}
+
 export async function downloadBookFile(book: Book): Promise<void> {
   const headers = new Headers();
   if (authToken) {
@@ -129,7 +146,7 @@ export async function downloadBookFile(book: Book): Promise<void> {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = book.filename;
+  anchor.download = buildBookDownloadFilename(book);
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();

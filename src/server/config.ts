@@ -150,3 +150,41 @@ export function pruneEmptySubdirs(dir: string, rootDir: string): void {
   }
 }
 
+export function formatBookDownloadFilename(
+  author: string | undefined,
+  title: string | undefined,
+  format: string | undefined
+): string {
+  const cleanSegment = (val: string | undefined, fallback: string, maxLen: number) => {
+    const cleaned = String(val || '')
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[.\s]+|[.\s]+$/g, '')
+      .slice(0, maxLen)
+      .trim();
+    return cleaned || fallback;
+  };
+
+  const safeAuthor = cleanSegment(author, 'Unknown Author', 72);
+  const safeTitle = cleanSegment(title, 'Untitled Book', 110);
+  const ext = String(format || 'epub').toLowerCase() === 'pdf' ? 'pdf' : 'epub';
+  return `${safeAuthor} - ${safeTitle}.${ext}`;
+}
+
+export function buildContentDispositionHeader(
+  disposition: 'inline' | 'attachment',
+  filename: string
+): string {
+  const asciiSafe = filename
+    .replace(/[^\x20-\x7E]/g, '_')
+    .replace(/["\\]/g, '_')
+    .trim() || 'book.epub';
+  const encoded = encodeURIComponent(filename).replace(
+    /['()*!]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  return `${disposition}; filename="${asciiSafe}"; filename*=UTF-8''${encoded}`;
+}
+
+

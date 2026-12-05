@@ -1,7 +1,11 @@
 import express from 'express';
 import fs from 'fs';
-import path from 'path';
-import { config, isPathInside } from './config.ts';
+import {
+  buildContentDispositionHeader,
+  config,
+  formatBookDownloadFilename,
+  isPathInside,
+} from './config.ts';
 import { dbAll, dbGet } from './db.ts';
 
 interface OpdsBookRow {
@@ -319,8 +323,9 @@ export function createOpdsRouter(): express.Router {
       return;
     }
     const mimeType = book.format === 'pdf' ? 'application/pdf' : 'application/epub+zip';
+    const downloadName = formatBookDownloadFilename(book.author, book.title, book.format);
     res.setHeader('Content-Type', mimeType);
-    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(book.filename)}"`);
+    res.setHeader('Content-Disposition', buildContentDispositionHeader('attachment', downloadName));
     fs.createReadStream(book.file_path).pipe(res);
   });
 

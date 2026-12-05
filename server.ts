@@ -13,8 +13,10 @@ import {
   verifyPassword,
 } from './src/server/auth.ts';
 import {
+  buildContentDispositionHeader,
   config,
   ensureDirectories,
+  formatBookDownloadFilename,
   isPathInside,
   pruneEmptySubdirs,
   resolveCatalogueDestination,
@@ -403,8 +405,9 @@ async function startServer() {
 
     const mimeType = book.format === 'pdf' ? 'application/pdf' : 'application/epub+zip';
     const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    const downloadName = formatBookDownloadFilename(book.author, book.title, book.format);
     res.setHeader('Content-Type', mimeType);
-    res.setHeader('Content-Disposition', `${disposition}; filename="${path.basename(book.filename)}"`);
+    res.setHeader('Content-Disposition', buildContentDispositionHeader(disposition, downloadName));
     fs.createReadStream(book.file_path).pipe(res);
   });
 
