@@ -26,9 +26,12 @@ import { createOpdsRouter } from './src/server/opds.ts';
 import {
   collectBookFiles,
   getRecentScanLogs,
-  scanInboxDirectory,
+  getWatcherStatus,
   scheduleScanner,
   startPeriodicScanner,
+  startWatcher,
+  stopWatcher,
+  triggerInboxScan,
 } from './src/server/scanner.ts';
 import { seedStarterCollectionIfEmpty } from './src/server/seed.ts';
 import { getVpnStatus, requireAdminVpn } from './src/server/vpnGuard.ts';
@@ -472,6 +475,7 @@ async function startServer() {
       },
       vpn,
       publicCatalogOpen: config.publicCatalogOpen,
+      watcherStatus: getWatcherStatus(),
       scanLogs,
     });
   });
@@ -710,10 +714,39 @@ async function startServer() {
     });
   });
 
+  adminRouter.get('/watcher/status', async (_req, res) => {
+    const inboxPendingCount = fs.existsSync(config.watchDir)
+      ? collectBookFiles(config.watchDir, config.watchDir).length
+      : 0;
+    const scanLogs = await getRecentScanLogs(12);
+    res.json({
+      status: getWatcherStatus(),
+      inboxPendingCount,
+      scanLogs,
+    });
+  });
+
+  adminRouter.post('/watcher/start', async (req, res) => {
+    const scanNow = req.body?.scanNow === true;
+    const status = await startWatcher({ scanNow });
+    const scanLogs = await getRecentScanLogs(12);
+    res.json({ status, scanLogs });
+  });
+
+  adminRouter.post('/watcher/stop', async (_req, res) => {
+    const status = await stopWatcher();
+    const scanLogs = await getRecentScanLogs(12);
+    res.json({ status, scanLogs });
+  });
+
   adminRouter.post('/scan', async (_req, res) => {
-    const result = await scanInboxDirectory();
-    const scanLogs = await getRecentScanLogs(10);
-    res.json({ result, scanLogs });
+    const status = await triggerInboxScan();
+    const scanLogs = await getRecentScanLogs(12);
+    res.status(202).json({
+      accepted: true,
+      status,
+      scanLogs,
+    });
   });
 
   adminRouter.get('/internet/search', async (req, res) => {

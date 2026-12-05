@@ -1,30 +1,123 @@
 import fs from 'fs';
+import { Worker } from 'node:worker_threads';
 import path from 'path';
-import {
-  config,
-  isPathInside,
-  pruneEmptySubdirs,
-  resolveCatalogueDestination,
-} from './config.ts';
+import { config, isPathInside } from './config.ts';
 import { dbAll, dbGet, dbRun, getSetting } from './db.ts';
-import { sanitizeFilename } from './internetBooks.ts';
 import { logError, logInfo, logWarn } from './logger.ts';
-import {
-  enrichMetadataOnline,
-  extractLocalEpubMetadata,
-  extractLocalPdfMetadata,
-} from './metadata.ts';
 
-let scanInProgress = false;
-let scannerTimer: ReturnType<typeof setInterval> | null = null;
+export interface WatcherEvent {
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
 
-export interface ScanResult {
-  startedAt: string;
-  finishedAt: string;
-  filesFound: number;
-  filesImported: number;
-  filesFailed: number;
+export interface WatcherStatus {
+  running: boolean;
+  scanning: boolean;
+  threadId: number | null;
+  currentStage: string;
+  currentFile: string;
+  processedFiles: number;
+  totalFiles: number;
+  importedCount: number;
+  failedCount: number;
+  scanIntervalMinutes: number;
+  startedAt: string | null;
+  lastScanStartedAt: string | null;
+  lastCompletedAt: string | null;
+  nextScheduledRunAt: string | null;
+  events: WatcherEvent[];
+}
+
+export interface ScanLogRow {
+  id: number;
+  started_at: string;
+  finished_at: string;
+  files_found: number;
+  files_imported: number;
+  files_failed: number;
   summary: string;
+}
+
+type WorkerMessage =
+  | { type: 'ready'; threadId: number }
+  | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string }
+  | {
+      type: 'progress';
+      stage: string;
+      currentFile: string;
+      processedFiles: number;
+      totalFiles: number;
+      importedCount: number;
+      failedCount: number;
+    }
+  | {
+      type: 'bookReady';
+      book: {
+        title: string;
+        author: string;
+        genre: string;
+        description: string;
+        language: string;
+        isbn: string;
+        publishedYear: string;
+        format: 'epub' | 'pdf';
+        filename: string;
+        filePath: string;
+        fileSize: number;
+        coverPath: string;
+        source: string;
+        metadataEnriched: boolean;
+      };
+    }
+  | {
+      type: 'scanComplete';
+      filesFound: number;
+      filesImported: number;
+      filesFailed: number;
+      importedTitles: string[];
+      aborted: boolean;
+      elapsedSec: string;
+    };
+
+let workerInstance: Worker | null = null;
+let scannerTimer: ReturnType<typeof setInterval> | null = null;
+let activeScanStartedDate: Date | null = null;
+let dbWriteQueue: Promise<void> = Promise.resolve();
+
+const state: WatcherStatus = {
+  running: false,
+  scanning: false,
+  threadId: null,
+  currentStage: 'stopped',
+  currentFile: '',
+  processedFiles: 0,
+  totalFiles: 0,
+  importedCount: 0,
+  failedCount: 0,
+  scanIntervalMinutes: config.scanIntervalMinutes,
+  startedAt: null,
+  lastScanStartedAt: null,
+  lastCompletedAt: null,
+  nextScheduledRunAt: null,
+  events: [],
+};
+
+function recordEvent(level: 'info' | 'warn' | 'error', message: string): void {
+  const entry: WatcherEvent = {
+    timestamp: new Date().toISOString(),
+    level,
+    message,
+  };
+  state.events = [entry, ...state.events].slice(0, 40);
+
+  if (level === 'error') {
+    logError('scanner-thread', message);
+  } else if (level === 'warn') {
+    logWarn('scanner-thread', message);
+  } else {
+    logInfo('scanner-thread', message);
+  }
 }
 
 export function collectBookFiles(dir: string, baseRoot: string): string[] {
@@ -47,78 +140,54 @@ export function collectBookFiles(dir: string, baseRoot: string): string[] {
   return results;
 }
 
-function moveFileSafe(src: string, dest: string): void {
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  try {
-    fs.renameSync(src, dest);
-  } catch {
-    fs.copyFileSync(src, dest);
-    fs.unlinkSync(src);
-  }
-}
-
 function formatSqlDate(date: Date): string {
   return date.toISOString().slice(0, 19).replace('T', ' ');
 }
 
-export async function scanInboxDirectory(): Promise<ScanResult> {
-  if (scanInProgress) {
-    logWarn('scanner', 'Scan requested while another scan is already running.');
-    return {
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      filesFound: 0,
-      filesImported: 0,
-      filesFailed: 0,
-      summary: 'Scan already in progress.',
-    };
-  }
+function enqueueDbTask(fn: () => Promise<void>): Promise<void> {
+  dbWriteQueue = dbWriteQueue.then(fn).catch((err) => {
+    recordEvent('error', `Database write error during worker import: ${err instanceof Error ? err.message : String(err)}`);
+  });
+  return dbWriteQueue;
+}
 
-  scanInProgress = true;
-  const started = new Date();
-  const startMs = Date.now();
-  let filesFound = 0;
-  let filesImported = 0;
-  let filesFailed = 0;
-  const importedTitles: string[] = [];
+function ensureWorkerSpawned(): Worker {
+  if (workerInstance) return workerInstance;
 
-  logInfo('scanner', `Starting recursive inbox scan in ${config.watchDir}`);
+  const workerUrl = new URL('./scannerWorker.ts', import.meta.url);
+  const worker = new Worker(workerUrl, {
+    execArgv: ['--import', 'tsx'],
+  });
 
-  try {
-    const inboxFiles = collectBookFiles(config.watchDir, config.watchDir);
-    filesFound = inboxFiles.length;
-    logInfo('scanner', `Discovered ${filesFound} book file(s) recursively in inbox.`);
+  state.threadId = worker.threadId;
 
-    for (let i = 0; i < inboxFiles.length; i++) {
-      const srcPath = inboxFiles[i];
-      const relSrc = path.relative(config.watchDir, srcPath);
-      const progressTag = `[${i + 1}/${filesFound}]`;
+  worker.on('message', (msg: WorkerMessage) => {
+    if (!msg) return;
+    if (msg.type === 'ready') {
+      state.threadId = msg.threadId;
+      recordEvent('info', `Watch worker thread #${msg.threadId} ready.`);
+      return;
+    }
 
-      try {
-        logInfo('scanner', `${progressTag} Inspecting inbox file: ${relSrc}`);
-        const ext = path.extname(srcPath).toLowerCase();
-        const format = ext === '.pdf' ? 'pdf' : 'epub';
+    if (msg.type === 'log') {
+      recordEvent(msg.level, msg.message);
+      return;
+    }
 
-        const localMeta =
-          format === 'pdf'
-            ? await extractLocalPdfMetadata(srcPath)
-            : await extractLocalEpubMetadata(srcPath);
+    if (msg.type === 'progress') {
+      state.currentStage = msg.stage;
+      state.currentFile = msg.currentFile;
+      state.processedFiles = msg.processedFiles;
+      state.totalFiles = msg.totalFiles;
+      state.importedCount = msg.importedCount;
+      state.failedCount = msg.failedCount;
+      return;
+    }
 
-        const { metadata, enriched } = await enrichMetadataOnline(localMeta);
-
-        const destFilename = sanitizeFilename(metadata.title || path.basename(srcPath, ext), ext);
-        const destPath = resolveCatalogueDestination({
-          genre: metadata.genre,
-          author: metadata.author,
-          filename: destFilename,
-        });
-        const relDest = path.relative(config.libraryDir, destPath);
-
-        logInfo('scanner', `${progressTag} Moving "${relSrc}" -> "${relDest}"`);
-        moveFileSafe(srcPath, destPath);
-        const stat = fs.statSync(destPath);
-
-        const existing = await dbGet<{ id: number }>('SELECT id FROM books WHERE file_path = ?', [destPath]);
+    if (msg.type === 'bookReady') {
+      const b = msg.book;
+      void enqueueDbTask(async () => {
+        const existing = await dbGet<{ id: number }>('SELECT id FROM books WHERE file_path = ?', [b.filePath]);
         if (!existing) {
           await dbRun(
             `INSERT INTO books (
@@ -126,149 +195,193 @@ export async function scanInboxDirectory(): Promise<ScanResult> {
               format, filename, file_path, file_size, cover_path, source, metadata_enriched
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
-              metadata.title,
-              metadata.author,
-              metadata.genre,
-              metadata.description,
-              metadata.language,
-              metadata.isbn,
-              metadata.publishedYear,
-              format,
-              destFilename,
-              destPath,
-              stat.size,
-              metadata.coverPath,
-              'inbox',
-              enriched ? 1 : 0,
+              b.title,
+              b.author,
+              b.genre,
+              b.description,
+              b.language,
+              b.isbn,
+              b.publishedYear,
+              b.format,
+              b.filename,
+              b.filePath,
+              b.fileSize,
+              b.coverPath,
+              b.source,
+              b.metadataEnriched ? 1 : 0,
             ]
           );
         }
-
-        filesImported++;
-        importedTitles.push(metadata.title);
-        logInfo('scanner', `${progressTag} Imported "${metadata.title}" by ${metadata.author} (${metadata.genre})`);
-      } catch (err) {
-        filesFailed++;
-        logError('scanner', `${progressTag} Failed importing "${relSrc}"`, err);
-      }
+      });
+      return;
     }
 
-    // Remove empty subdirectories left behind inside watchDir after moving files out
-    if (filesFound > 0) {
-      pruneEmptySubdirs(config.watchDir, config.watchDir);
-      logInfo('scanner', 'Cleaned up empty subdirectories inside inbox.');
-    }
+    if (msg.type === 'scanComplete') {
+      const started = activeScanStartedDate || new Date();
+      const finished = new Date();
+      const summary = msg.aborted
+        ? `Scan stopped after importing ${msg.filesImported} book(s).`
+        : msg.filesImported > 0
+          ? `Imported ${msg.filesImported} book(s): ${msg.importedTitles.slice(0, 5).join(', ')}${msg.importedTitles.length > 5 ? '...' : ''}`
+          : 'Inbox directory checked recursively. No new books waiting.';
 
-    // Recursively reconcile any manually placed files in library/catalogue subfolders not yet indexed in DB
-    const catalogueFiles = collectBookFiles(config.libraryDir, config.libraryDir);
-    const unindexedFiles: string[] = [];
-    for (const full of catalogueFiles) {
-      const existing = await dbGet<{ id: number }>('SELECT id FROM books WHERE file_path = ?', [full]);
-      if (!existing) {
-        unindexedFiles.push(full);
-      }
-    }
+      void enqueueDbTask(async () => {
+        await dbRun(
+          'INSERT INTO scan_logs (started_at, finished_at, files_found, files_imported, files_failed, summary) VALUES (?, ?, ?, ?, ?, ?)',
+          [
+            formatSqlDate(started),
+            formatSqlDate(finished),
+            msg.filesFound,
+            msg.filesImported,
+            msg.filesFailed,
+            summary,
+          ]
+        );
 
-    if (unindexedFiles.length > 0) {
-      logInfo('scanner', `Reconciling ${unindexedFiles.length} unindexed file(s) found recursively in catalogue.`);
-      for (let i = 0; i < unindexedFiles.length; i++) {
-        const full = unindexedFiles[i];
-        const relPath = path.relative(config.libraryDir, full);
-        const tag = `[reconcile ${i + 1}/${unindexedFiles.length}]`;
-        try {
-          logInfo('scanner', `${tag} Indexing ${relPath}`);
-          const ext = path.extname(full).toLowerCase();
-          const format = ext === '.pdf' ? 'pdf' : 'epub';
-          const localMeta =
-            format === 'pdf'
-              ? await extractLocalPdfMetadata(full)
-              : await extractLocalEpubMetadata(full);
-          const { metadata, enriched } = await enrichMetadataOnline(localMeta);
-          const stat = fs.statSync(full);
-
-          await dbRun(
-            `INSERT INTO books (
-              title, author, genre, description, language, isbn, published_year,
-              format, filename, file_path, file_size, cover_path, source, metadata_enriched
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              metadata.title,
-              metadata.author,
-              metadata.genre,
-              metadata.description,
-              metadata.language,
-              metadata.isbn,
-              metadata.publishedYear,
-              format,
-              path.basename(full),
-              full,
-              stat.size,
-              metadata.coverPath,
-              'local',
-              enriched ? 1 : 0,
-            ]
-          );
-          filesImported++;
-          importedTitles.push(metadata.title);
-          logInfo('scanner', `${tag} Indexed "${metadata.title}"`);
-        } catch (err) {
-          filesFailed++;
-          logError('scanner', `${tag} Failed indexing "${relPath}"`, err);
+        state.scanning = false;
+        state.currentStage = state.running ? 'idle' : 'stopped';
+        state.currentFile = '';
+        state.importedCount = msg.filesImported;
+        state.failedCount = msg.filesFailed;
+        state.lastCompletedAt = finished.toISOString();
+        if (state.running) {
+          state.nextScheduledRunAt = new Date(Date.now() + state.scanIntervalMinutes * 60 * 1000).toISOString();
         }
+        recordEvent(
+          'info',
+          `Scan pass finished in ${msg.elapsedSec}s (found=${msg.filesFound}, imported=${msg.filesImported}, failed=${msg.filesFailed}).`
+        );
+      });
+    }
+  });
+
+  worker.on('error', (err) => {
+    recordEvent('error', `Worker thread error: ${err.message}`);
+    state.scanning = false;
+    state.threadId = null;
+    workerInstance = null;
+    if (state.running) {
+      state.currentStage = 'idle';
+    }
+  });
+
+  worker.on('exit', (code) => {
+    if (code !== 0 && state.running) {
+      recordEvent('warn', `Worker thread exited unexpectedly with code ${code}.`);
+    }
+    if (workerInstance === worker) {
+      workerInstance = null;
+      state.threadId = null;
+      state.scanning = false;
+      if (!state.running) {
+        state.currentStage = 'stopped';
       }
     }
+  });
 
-    const finished = new Date();
-    const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(2);
-    const summary =
-      filesImported > 0
-        ? `Imported ${filesImported} book(s): ${importedTitles.slice(0, 5).join(', ')}${importedTitles.length > 5 ? '...' : ''}`
-        : 'Inbox directory checked recursively. No new books waiting.';
-
-    await dbRun(
-      'INSERT INTO scan_logs (started_at, finished_at, files_found, files_imported, files_failed, summary) VALUES (?, ?, ?, ?, ?, ?)',
-      [formatSqlDate(started), formatSqlDate(finished), filesFound, filesImported, filesFailed, summary]
-    );
-
-    logInfo(
-      'scanner',
-      `Scan completed in ${elapsedSec}s (found=${filesFound}, imported=${filesImported}, failed=${filesFailed}).`
-    );
-
-    return {
-      startedAt: started.toISOString(),
-      finishedAt: finished.toISOString(),
-      filesFound,
-      filesImported,
-      filesFailed,
-      summary,
-    };
-  } finally {
-    scanInProgress = false;
-  }
+  workerInstance = worker;
+  return worker;
 }
 
-export async function getRecentScanLogs(limit = 12): Promise<
-  Array<{
-    id: number;
-    started_at: string;
-    finished_at: string;
-    files_found: number;
-    files_imported: number;
-    files_failed: number;
-    summary: string;
-  }>
-> {
-  return dbAll(
+export function getWatcherStatus(): WatcherStatus {
+  return {
+    ...state,
+    events: [...state.events],
+  };
+}
+
+export async function triggerInboxScan(): Promise<WatcherStatus> {
+  if (!state.running) {
+    await startWatcher({ scanNow: false });
+  }
+  if (state.scanning) {
+    recordEvent('warn', 'Scan trigger skipped because a scan is already in progress.');
+    return getWatcherStatus();
+  }
+
+  const worker = ensureWorkerSpawned();
+  const knownRows = await dbAll<{ file_path: string }>('SELECT file_path FROM books');
+  const knownFilePaths = knownRows.map((r) => r.file_path);
+
+  activeScanStartedDate = new Date();
+  state.scanning = true;
+  state.lastScanStartedAt = activeScanStartedDate.toISOString();
+  state.currentStage = 'discovering';
+  state.currentFile = '';
+  state.processedFiles = 0;
+  state.totalFiles = 0;
+  state.importedCount = 0;
+  state.failedCount = 0;
+
+  worker.postMessage({
+    type: 'scan',
+    watchDir: config.watchDir,
+    libraryDir: config.libraryDir,
+    knownFilePaths,
+  });
+
+  return getWatcherStatus();
+}
+
+export async function startWatcher(options: { scanNow?: boolean } = {}): Promise<WatcherStatus> {
+  const intervalStr = await getSetting('scan_interval_minutes');
+  const minutes = Math.max(1, Math.min(1440, Number(intervalStr || config.scanIntervalMinutes)));
+  state.scanIntervalMinutes = minutes;
+
+  if (!state.running) {
+    state.running = true;
+    state.startedAt = new Date().toISOString();
+    state.currentStage = state.scanning ? state.currentStage : 'idle';
+    ensureWorkerSpawned();
+    scheduleScanner(minutes);
+    recordEvent('info', `Started background watch thread (interval=${minutes}m).`);
+  }
+
+  if (options.scanNow) {
+    await triggerInboxScan();
+  }
+
+  return getWatcherStatus();
+}
+
+export async function stopWatcher(): Promise<WatcherStatus> {
+  if (scannerTimer) {
+    clearInterval(scannerTimer);
+    scannerTimer = null;
+  }
+
+  const wasScanning = state.scanning;
+  state.running = false;
+  state.nextScheduledRunAt = null;
+  state.currentStage = 'stopped';
+  state.currentFile = '';
+
+  if (workerInstance) {
+    if (wasScanning) {
+      workerInstance.postMessage({ type: 'abort' });
+      recordEvent('warn', 'Signaled active scan to abort before stopping worker thread.');
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    const target = workerInstance;
+    workerInstance = null;
+    state.threadId = null;
+    state.scanning = false;
+    await target.terminate().catch(() => {});
+  }
+
+  recordEvent('info', 'Stopped background watch worker thread.');
+  return getWatcherStatus();
+}
+
+export async function getRecentScanLogs(limit = 12): Promise<ScanLogRow[]> {
+  return dbAll<ScanLogRow>(
     'SELECT id, started_at, finished_at, files_found, files_imported, files_failed, summary FROM scan_logs ORDER BY id DESC LIMIT ?',
     [limit]
   );
 }
 
 export async function startPeriodicScanner(): Promise<void> {
-  const intervalStr = await getSetting('scan_interval_minutes');
-  const minutes = Math.max(1, Number(intervalStr || config.scanIntervalMinutes));
-  scheduleScanner(minutes);
+  await startWatcher({ scanNow: false });
 }
 
 export function scheduleScanner(minutes: number): void {
@@ -277,10 +390,16 @@ export function scheduleScanner(minutes: number): void {
     scannerTimer = null;
   }
   const safeMinutes = Math.max(1, Math.min(1440, minutes));
-  logInfo('scanner', `Periodic recursive inbox scanner scheduled every ${safeMinutes} minute(s).`);
+  state.scanIntervalMinutes = safeMinutes;
+  if (!state.running) return;
+
+  state.nextScheduledRunAt = new Date(Date.now() + safeMinutes * 60 * 1000).toISOString();
+  recordEvent('info', `Periodic recursive inbox scanner scheduled every ${safeMinutes} minute(s).`);
+
   scannerTimer = setInterval(() => {
-    scanInboxDirectory().catch((err) => {
-      logError('scanner', 'Scheduled scan encountered an error', err);
+    if (!state.running) return;
+    triggerInboxScan().catch((err) => {
+      recordEvent('error', `Scheduled scan error: ${err instanceof Error ? err.message : String(err)}`);
     });
   }, safeMinutes * 60 * 1000);
 }

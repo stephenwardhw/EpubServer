@@ -1,4 +1,4 @@
-import type { AdminOverview, Book, FacetItem, InternetBookResult, ScanLog, ServerMeta, User, UserRole } from './types';
+import type { AdminOverview, Book, FacetItem, InternetBookResult, ScanLog, ServerMeta, User, UserRole, WatcherStatus } from './types';
 
 // Session token held strictly in JS memory (never written to localStorage/sessionStorage)
 let authToken: string | null = null;
@@ -187,8 +187,36 @@ export async function dropSampleIntoInbox(): Promise<{ filename: string; message
   return apiRequest('/api/admin/inbox/drop-sample', { method: 'POST' });
 }
 
+export async function fetchWatcherStatus(): Promise<{
+  status: WatcherStatus;
+  inboxPendingCount: number;
+  scanLogs: ScanLog[];
+}> {
+  return apiRequest('/api/admin/watcher/status');
+}
+
+export async function startWatcher(scanNow = false): Promise<{
+  status: WatcherStatus;
+  scanLogs: ScanLog[];
+}> {
+  return apiRequest('/api/admin/watcher/start', {
+    method: 'POST',
+    body: JSON.stringify({ scanNow }),
+  });
+}
+
+export async function stopWatcher(): Promise<{
+  status: WatcherStatus;
+  scanLogs: ScanLog[];
+}> {
+  return apiRequest('/api/admin/watcher/stop', {
+    method: 'POST',
+  });
+}
+
 export async function runInboxScan(): Promise<{
-  result: { filesFound: number; filesImported: number; filesFailed: number; summary: string };
+  accepted: boolean;
+  status: WatcherStatus;
   scanLogs: ScanLog[];
 }> {
   return apiRequest('/api/admin/scan', { method: 'POST' });

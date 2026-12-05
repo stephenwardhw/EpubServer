@@ -91,6 +91,16 @@ export function isPathInside(baseDir: string, targetPath: string): boolean {
   return resolvedTarget.startsWith(resolvedBase + path.sep);
 }
 
+export function sanitizeFilename(name: string, ext: string): string {
+  const clean = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 72);
+  const suffix = crypto.randomBytes(3).toString('hex');
+  return `${clean || 'volume'}-${suffix}${ext}`;
+}
+
 export function sanitizeFolderSegment(raw: string | undefined, fallback: string): string {
   const cleaned = String(raw || '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')

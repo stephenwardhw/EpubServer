@@ -55,6 +55,30 @@ export interface ScanLog {
   summary: string;
 }
 
+export interface WatcherEvent {
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface WatcherStatus {
+  running: boolean;
+  scanning: boolean;
+  threadId: number | null;
+  currentStage: string;
+  currentFile: string;
+  processedFiles: number;
+  totalFiles: number;
+  importedCount: number;
+  failedCount: number;
+  scanIntervalMinutes: number;
+  startedAt: string | null;
+  lastScanStartedAt: string | null;
+  lastCompletedAt: string | null;
+  nextScheduledRunAt: string | null;
+  events: WatcherEvent[];
+}
+
 export interface AdminOverview {
   buildVersion: string;
   stats: {
@@ -84,6 +108,7 @@ export interface AdminOverview {
     allowedCidrs: string[];
   };
   publicCatalogOpen: boolean;
+  watcherStatus: WatcherStatus;
   scanLogs: ScanLog[];
 }
 

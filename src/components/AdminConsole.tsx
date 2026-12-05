@@ -9,17 +9,19 @@ import {
   HardDrive,
   Lock,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Search,
   Shield,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   createAdminUser,
   deleteAdminBook,
@@ -30,14 +32,17 @@ import {
   fetchAdminBooks,
   fetchAdminOverview,
   fetchAdminUsers,
+  fetchWatcherStatus,
   runInboxScan,
   saveAdminSettings,
   searchInternetBooks,
+  startWatcher,
+  stopWatcher,
   updateAdminBook,
   updateAdminUser,
   uploadBookFile,
 } from '../api';
-import type { AdminOverview, Book, InternetBookResult, User, UserRole } from '../types';
+import type { AdminOverview, Book, InternetBookResult, User, UserRole, WatcherStatus } from '../types';
 
 interface AdminConsoleProps {
   user: User | null;
@@ -54,6 +59,13 @@ function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatWatcherTime(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 export function AdminConsole({
@@ -91,8 +103,11 @@ export function AdminConsole({
   const [netSearching, setNetSearching] = useState(false);
   const [downloadingExtId, setDownloadingExtId] = useState<string | null>(null);
 
-  // Scanner
+  // Scanner & worker thread state
   const [scanning, setScanning] = useState(false);
+  const [watcherBusy, setWatcherBusy] = useState(false);
+  const [watcherStatus, setWatcherStatus] = useState<WatcherStatus | null>(null);
+  const wasScanningRef = useRef(false);
 
   // New user form
   const [newUser, setNewUser] = useState({
@@ -117,6 +132,8 @@ export function AdminConsole({
     try {
       const [ov, bk, us] = await Promise.all([fetchAdminOverview(), fetchAdminBooks(), fetchAdminUsers()]);
       setOverview(ov);
+      setWatcherStatus(ov.watcherStatus);
+      wasScanningRef.current = ov.watcherStatus.scanning;
       setBooks(bk.books);
       setUsersList(us.users);
       setSettingsForm({
@@ -135,6 +152,51 @@ export function AdminConsole({
   useEffect(() => {
     loadAdminData();
   }, [loadAdminData]);
+
+  // Live poll worker thread status while Watch Folder tab is open or a scan pass is running
+  useEffect(() => {
+    if (!user || user.role !== 'admin') return;
+    const isActivelyScanning = Boolean(watcherStatus?.scanning);
+    if (section !== 'scanner' && !isActivelyScanning) return;
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetchWatcherStatus();
+        if (cancelled) return;
+        setWatcherStatus(res.status);
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                watcherStatus: res.status,
+                scanLogs: res.scanLogs,
+                stats: { ...prev.stats, inboxPendingCount: res.inboxPendingCount },
+              }
+            : prev
+        );
+
+        const finishedScan = wasScanningRef.current && !res.status.scanning;
+        wasScanningRef.current = res.status.scanning;
+        if (finishedScan) {
+          await loadAdminData();
+          onCatalogChanged();
+        }
+      } catch {
+        // Ignore transient poll hiccups
+      }
+    };
+
+    const intervalMs = isActivelyScanning ? 1200 : 4000;
+    const timer = setInterval(poll, intervalMs);
+    if (section === 'scanner') {
+      void poll();
+    }
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [user, section, watcherStatus?.scanning, loadAdminData, onCatalogChanged]);
 
   // Access Gate when not signed in as Admin
   if (!user) {
@@ -287,13 +349,50 @@ export function AdminConsole({
     setError('');
     try {
       const res = await runInboxScan();
-      showNotice(res.result.summary);
-      await loadAdminData();
-      onCatalogChanged();
+      setWatcherStatus(res.status);
+      wasScanningRef.current = res.status.scanning;
+      setOverview((prev) => (prev ? { ...prev, watcherStatus: res.status, scanLogs: res.scanLogs } : prev));
+      showNotice(
+        res.status.scanning
+          ? `Dispatched recursive inbox scan to worker thread #${res.status.threadId ?? '—'}.`
+          : 'Scan requested.'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Directory scan failed');
     } finally {
       setScanning(false);
+    }
+  };
+
+  const handleStartWatcher = async (scanNow = false) => {
+    setWatcherBusy(true);
+    setError('');
+    try {
+      const res = await startWatcher(scanNow);
+      setWatcherStatus(res.status);
+      wasScanningRef.current = res.status.scanning;
+      setOverview((prev) => (prev ? { ...prev, watcherStatus: res.status, scanLogs: res.scanLogs } : prev));
+      showNotice(`Started background watch thread #${res.status.threadId ?? '—'}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start watch thread');
+    } finally {
+      setWatcherBusy(false);
+    }
+  };
+
+  const handleStopWatcher = async () => {
+    setWatcherBusy(true);
+    setError('');
+    try {
+      const res = await stopWatcher();
+      setWatcherStatus(res.status);
+      wasScanningRef.current = res.status.scanning;
+      setOverview((prev) => (prev ? { ...prev, watcherStatus: res.status, scanLogs: res.scanLogs } : prev));
+      showNotice('Stopped background watch worker thread.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to stop watch thread');
+    } finally {
+      setWatcherBusy(false);
     }
   };
 
@@ -430,7 +529,14 @@ export function AdminConsole({
                 <p className="text-2xl font-semibold font-mono tabular-nums mt-1">
                   {overview.stats.inboxPendingCount}
                 </p>
-                <p className="text-xs text-stone-400 mt-1">Files waiting for scan</p>
+                <p className="text-xs text-stone-400 mt-1">
+                  Watcher:{' '}
+                  {watcherStatus?.scanning
+                    ? 'Scanning'
+                    : watcherStatus?.running
+                      ? `Running (#${watcherStatus.threadId ?? '—'})`
+                      : 'Stopped'}
+                </p>
               </div>
               <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5">
                 <p className="text-xs text-stone-500">User Accounts</p>
@@ -659,21 +765,42 @@ export function AdminConsole({
           </div>
         )}
 
-        {/* SECTION: WATCH FOLDER & PERIODIC SCANNER */}
+        {/* SECTION: WATCH FOLDER & WORKER THREAD MONITOR */}
         {section === 'scanner' && overview && (
           <div className="space-y-6">
             <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h2 className="text-sm font-semibold">Periodic Inbox Directory Scanner</h2>
+                  <h2 className="text-sm font-semibold">Background Watch Worker Thread</h2>
                   <p className="text-xs text-stone-500 mt-1">
-                    Scans <code className="font-mono">{overview.storage.watchDir}</code> every{' '}
+                    Recursively monitors <code className="font-mono">{overview.storage.watchDir}</code> every{' '}
                     <span className="font-mono tabular-nums">{overview.storage.scanIntervalMinutes}</span> minute(s),
-                    moves EPUB/PDF files into <code className="font-mono">{overview.storage.libraryDir}</code>, and
-                    looks up missing metadata online.
+                    moves EPUB/PDF files into <code className="font-mono">{overview.storage.libraryDir}</code> by
+                    genre and author, and runs on a dedicated worker thread so large imports never block or time out.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {watcherStatus?.running ? (
+                    <button
+                      type="button"
+                      disabled={watcherBusy}
+                      onClick={handleStopWatcher}
+                      className="px-3.5 py-2 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      Stop Watcher
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={watcherBusy}
+                      onClick={() => handleStartWatcher(false)}
+                      className="px-3.5 py-2 text-xs font-medium rounded-lg border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Start Watcher
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={async () => {
@@ -700,16 +827,136 @@ export function AdminConsole({
                   </label>
                   <button
                     type="button"
-                    disabled={scanning}
+                    disabled={scanning || watcherBusy || Boolean(watcherStatus?.scanning)}
                     onClick={handleRunScan}
-                    className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <FolderSync className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                    {scanning ? 'Scanning...' : 'Scan Inbox Now'}
+                    <FolderSync className={`w-3.5 h-3.5 ${watcherStatus?.scanning ? 'animate-spin' : ''}`} />
+                    {watcherStatus?.scanning ? 'Scanning in Worker...' : 'Scan Inbox Now'}
                   </button>
                 </div>
               </div>
             </div>
+
+            {/* Worker Thread Monitor */}
+            {watcherStatus && (
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-stone-200 dark:border-stone-800">
+                  <div>
+                    <h3 className="text-sm font-semibold">Worker Thread Monitor</h3>
+                    <p className="text-xs text-stone-500 mt-0.5 font-mono tabular-nums">
+                      {watcherStatus.threadId !== null
+                        ? `Thread #${watcherStatus.threadId}`
+                        : 'Worker thread stopped'}{' '}
+                      · Pending inbox files: {overview.stats.inboxPendingCount}
+                    </p>
+                  </div>
+                  <div className="text-xs font-mono uppercase tracking-wider">
+                    {watcherStatus.scanning ? (
+                      <span className="text-[#9A3412] dark:text-[#FDBA74] font-semibold">Scanning</span>
+                    ) : watcherStatus.running ? (
+                      <span className="text-emerald-700 dark:text-emerald-400 font-semibold">Running</span>
+                    ) : (
+                      <span className="text-stone-500 font-semibold">Stopped</span>
+                    )}
+                  </div>
+                </div>
+
+                <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                  <div>
+                    <dt className="text-stone-400">Current Stage</dt>
+                    <dd className="font-mono mt-0.5 text-stone-800 dark:text-stone-200 capitalize">
+                      {watcherStatus.currentStage}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-stone-400">Scan Interval</dt>
+                    <dd className="font-mono tabular-nums mt-0.5">{watcherStatus.scanIntervalMinutes} min</dd>
+                  </div>
+                  <div>
+                    <dt className="text-stone-400">Last Completed</dt>
+                    <dd className="font-mono tabular-nums mt-0.5">
+                      {formatWatcherTime(watcherStatus.lastCompletedAt)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-stone-400">Next Scheduled Run</dt>
+                    <dd className="font-mono tabular-nums mt-0.5">
+                      {watcherStatus.running ? formatWatcherTime(watcherStatus.nextScheduledRunAt) : 'Paused'}
+                    </dd>
+                  </div>
+                </dl>
+
+                {/* Progress indicator */}
+                <div className="space-y-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-stone-600 dark:text-stone-300 truncate max-w-xl font-mono">
+                      {watcherStatus.currentFile
+                        ? `File: ${watcherStatus.currentFile}`
+                        : watcherStatus.scanning
+                          ? 'Preparing scan pass...'
+                          : watcherStatus.running
+                            ? 'Idle — watching inbox for new EPUB/PDF files'
+                            : 'Watcher paused — press Start Watcher to resume scheduled scans'}
+                    </span>
+                    <span className="font-mono tabular-nums text-stone-500">
+                      {watcherStatus.processedFiles} / {watcherStatus.totalFiles} processed · {watcherStatus.importedCount}{' '}
+                      imported · {watcherStatus.failedCount} failed
+                    </span>
+                  </div>
+                  <div className="h-2 w-full bg-stone-200 dark:bg-stone-800 rounded-sm overflow-hidden">
+                    <div
+                      className="h-full bg-[#9A3412] transition-all duration-300"
+                      style={{
+                        width:
+                          watcherStatus.totalFiles > 0
+                            ? `${Math.min(100, Math.round((watcherStatus.processedFiles / watcherStatus.totalFiles) * 100))}%`
+                            : watcherStatus.scanning
+                              ? '15%'
+                              : '0%',
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Live Worker Activity Stream */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-stone-700 dark:text-stone-200">Worker Thread Activity</span>
+                    <span className="font-mono tabular-nums text-stone-400">
+                      {watcherStatus.events.length} recent event(s)
+                    </span>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto border border-stone-200 dark:border-stone-800 rounded-lg divide-y divide-stone-100 dark:divide-stone-800/80 bg-stone-50/50 dark:bg-stone-900/40 text-xs">
+                    {watcherStatus.events.length === 0 ? (
+                      <div className="px-4 py-5 text-center text-stone-400">
+                        No worker thread events recorded yet.
+                      </div>
+                    ) : (
+                      watcherStatus.events.map((ev, idx) => (
+                        <div key={`${ev.timestamp}-${idx}`} className="px-3.5 py-2 flex items-start gap-3">
+                          <span className="font-mono tabular-nums text-stone-400 shrink-0">
+                            {formatWatcherTime(ev.timestamp)}
+                          </span>
+                          <span
+                            className={`font-mono uppercase shrink-0 w-11 ${
+                              ev.level === 'error'
+                                ? 'text-red-600 dark:text-red-400'
+                                : ev.level === 'warn'
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-stone-500 dark:text-stone-400'
+                            }`}
+                          >
+                            {ev.level}
+                          </span>
+                          <span className="text-stone-700 dark:text-stone-200 break-words min-w-0">{ev.message}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden">
               <div className="px-5 py-3 border-b border-stone-200 dark:border-stone-800 text-xs font-semibold">
