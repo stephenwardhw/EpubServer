@@ -1,0 +1,8 @@
+{
+  "name": "Folio — Personal Book Server",
+  "description": "Cross-platform EPUB and PDF book server with OPDS feed for e-readers, built-in web reader, periodic inbox scanner, and VPN-secured administration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

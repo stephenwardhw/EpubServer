@@ -1,0 +1,1083 @@
+import {
+  ArrowLeft,
+  BookOpen,
+  Check,
+  Database,
+  Download,
+  FolderSync,
+  Globe,
+  HardDrive,
+  Lock,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Shield,
+  Sparkles,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import {
+  createAdminUser,
+  deleteAdminBook,
+  deleteAdminUser,
+  downloadInternetBook,
+  dropSampleIntoInbox,
+  enrichAdminBook,
+  fetchAdminBooks,
+  fetchAdminOverview,
+  fetchAdminUsers,
+  runInboxScan,
+  saveAdminSettings,
+  searchInternetBooks,
+  updateAdminBook,
+  updateAdminUser,
+  uploadBookFile,
+} from '../api';
+import type { AdminOverview, Book, InternetBookResult, User, UserRole } from '../types';
+
+interface AdminConsoleProps {
+  user: User | null;
+  hasAdmin: boolean;
+  buildVersion: string;
+  onBackToLibrary: () => void;
+  onOpenAuth: (mode?: 'login' | 'setup-admin') => void;
+  onCatalogChanged: () => void;
+}
+
+type AdminSection = 'overview' | 'catalogue' | 'internet' | 'scanner' | 'users' | 'security';
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return '0 B';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function AdminConsole({
+  user,
+  hasAdmin,
+  buildVersion,
+  onBackToLibrary,
+  onOpenAuth,
+  onCatalogChanged,
+}: AdminConsoleProps) {
+  const [section, setSection] = useState<AdminSection>('overview');
+  const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [books, setBooks] = useState<Book[]>([]);
+  const [usersList, setUsersList] = useState<User[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  // Catalogue edit modal
+  const [editingBook, setEditingBook] = useState<Book | null>(null);
+  const [editForm, setEditForm] = useState({
+    title: '',
+    author: '',
+    genre: '',
+    publishedYear: '',
+    isbn: '',
+    description: '',
+  });
+  const [uploading, setUploading] = useState(false);
+  const [enrichingId, setEnrichingId] = useState<number | null>(null);
+
+  // Internet search
+  const [netQuery, setNetQuery] = useState('');
+  const [netResults, setNetResults] = useState<InternetBookResult[]>([]);
+  const [netSearching, setNetSearching] = useState(false);
+  const [downloadingExtId, setDownloadingExtId] = useState<string | null>(null);
+
+  // Scanner
+  const [scanning, setScanning] = useState(false);
+
+  // New user form
+  const [newUser, setNewUser] = useState({
+    username: '',
+    email: '',
+    password: '',
+    role: 'reader' as UserRole,
+  });
+
+  // Security & settings form
+  const [settingsForm, setSettingsForm] = useState({
+    scanIntervalMinutes: 5,
+    adminVpnStrict: false,
+    adminVpnCidrs: '',
+    publicCatalogOpen: true,
+  });
+
+  const loadAdminData = useCallback(async () => {
+    if (!user || user.role !== 'admin') return;
+    setLoading(true);
+    setError('');
+    try {
+      const [ov, bk, us] = await Promise.all([fetchAdminOverview(), fetchAdminBooks(), fetchAdminUsers()]);
+      setOverview(ov);
+      setBooks(bk.books);
+      setUsersList(us.users);
+      setSettingsForm({
+        scanIntervalMinutes: ov.storage.scanIntervalMinutes,
+        adminVpnStrict: ov.vpn.strictMode,
+        adminVpnCidrs: ov.vpn.allowedCidrs.join(', '),
+        publicCatalogOpen: ov.publicCatalogOpen,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load admin console.');
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    loadAdminData();
+  }, [loadAdminData]);
+
+  // Access Gate when not signed in as Admin
+  if (!user) {
+    return (
+      <div className="max-w-lg mx-auto my-20 px-6">
+        <div className="border border-stone-200 dark:border-stone-800 rounded-xl p-8 bg-white dark:bg-[#1A1816] space-y-5 text-center">
+          <div className="w-11 h-11 rounded-full bg-stone-100 dark:bg-stone-800 flex items-center justify-center mx-auto text-[#9A3412]">
+            <Lock className="w-5 h-5" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-serif text-2xl font-medium">VPN-Secured Admin Console</h1>
+            <p className="text-sm text-stone-600 dark:text-stone-300">
+              {hasAdmin
+                ? 'Sign in with an Administrator account from an authorized VPN subnet to manage the catalogue, directory scanner, and users.'
+                : 'Claim the initial Administrator account to unlock the Admin Console and configure the library.'}
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => onOpenAuth(hasAdmin ? 'login' : 'setup-admin')}
+              className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] cursor-pointer"
+            >
+              {hasAdmin ? 'Administrator Sign In' : 'Create Initial Admin'}
+            </button>
+            <button
+              type="button"
+              onClick={onBackToLibrary}
+              className="px-4 py-2.5 text-sm font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            >
+              Return to Library
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (user.role !== 'admin') {
+    return (
+      <div className="max-w-lg mx-auto my-20 px-6">
+        <div className="border border-stone-200 dark:border-stone-800 rounded-xl p-8 bg-white dark:bg-[#1A1816] space-y-5 text-center">
+          <div className="w-11 h-11 rounded-full bg-amber-100 dark:bg-amber-950/50 flex items-center justify-center mx-auto text-amber-700 dark:text-amber-400">
+            <Shield className="w-5 h-5" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-serif text-2xl font-medium">Administrator Role Required</h1>
+            <p className="text-sm text-stone-600 dark:text-stone-300">
+              Signed in as <strong>{user.username}</strong> (Reader). Reader accounts can browse and read on the
+              public library interface, while catalogue administration is restricted to Administrator accounts.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToLibrary}
+            className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917] cursor-pointer"
+          >
+            Back to Public Library
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(''), 4000);
+  };
+
+  const handleUpload = async (file: File, target: 'catalogue' | 'inbox') => {
+    setUploading(true);
+    setError('');
+    try {
+      const res = await uploadBookFile(file, target);
+      showNotice(res.message || `Uploaded ${file.name} to catalogue.`);
+      await loadAdminData();
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSaveBookEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingBook) return;
+    try {
+      await updateAdminBook(editingBook.id, editForm);
+      setEditingBook(null);
+      showNotice('Updated book metadata.');
+      await loadAdminData();
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update metadata');
+    }
+  };
+
+  const handleEnrich = async (id: number) => {
+    setEnrichingId(id);
+    setError('');
+    try {
+      const res = await enrichAdminBook(id);
+      showNotice(
+        res.enriched
+          ? `Enriched metadata for "${res.book.title}".`
+          : `Checked online sources; no additional fields found for "${res.book.title}".`
+      );
+      await loadAdminData();
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Enrichment failed');
+    } finally {
+      setEnrichingId(null);
+    }
+  };
+
+  const handleInternetSearch = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!netQuery.trim()) return;
+    setNetSearching(true);
+    setError('');
+    try {
+      const res = await searchInternetBooks(netQuery);
+      setNetResults(res.results);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Internet search failed');
+    } finally {
+      setNetSearching(false);
+    }
+  };
+
+  const handleInternetDownload = async (item: InternetBookResult) => {
+    setDownloadingExtId(item.externalId);
+    setError('');
+    try {
+      const res = await downloadInternetBook(item);
+      showNotice(`Downloaded "${res.book.title}" into local catalogue.`);
+      await loadAdminData();
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Download failed');
+    } finally {
+      setDownloadingExtId(null);
+    }
+  };
+
+  const handleRunScan = async () => {
+    setScanning(true);
+    setError('');
+    try {
+      const res = await runInboxScan();
+      showNotice(res.result.summary);
+      await loadAdminData();
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Directory scan failed');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleCreateUser = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    try {
+      await createAdminUser(newUser);
+      setNewUser({ username: '', email: '', password: '', role: 'reader' });
+      showNotice('Created user account.');
+      await loadAdminData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create user');
+    }
+  };
+
+  const handleSaveSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    try {
+      await saveAdminSettings(settingsForm);
+      showNotice('Saved server, scanner, and VPN security settings.');
+      await loadAdminData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save settings');
+    }
+  };
+
+  const navItems: Array<{ id: AdminSection; label: string; icon: typeof HardDrive }> = [
+    { id: 'overview', label: 'Overview', icon: HardDrive },
+    { id: 'catalogue', label: 'Catalogue', icon: BookOpen },
+    { id: 'internet', label: 'Acquire Free Books', icon: Globe },
+    { id: 'scanner', label: 'Watch Folder', icon: FolderSync },
+    { id: 'users', label: 'Users & Roles', icon: Users },
+    { id: 'security', label: 'VPN & Database', icon: Shield },
+  ];
+
+  const activeNavLabel = navItems.find((n) => n.id === section)?.label || 'Overview';
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row bg-[#F7F5F0] dark:bg-[#121110]">
+      {/* Admin Left Sidebar */}
+      <aside className="w-full lg:w-64 border-b lg:border-b-0 lg:border-r border-stone-200 dark:border-stone-800 bg-white dark:bg-[#171513] p-4 flex flex-col justify-between shrink-0">
+        <div className="space-y-4">
+          <div className="px-2 pt-1 flex items-center justify-between">
+            <span className="text-xs font-mono uppercase tracking-wider text-stone-500">Admin Console</span>
+            <span className="text-xs font-mono tabular-nums text-stone-400">v{buildVersion}</span>
+          </div>
+          <nav className="flex lg:flex-col gap-1 overflow-x-auto pb-1 lg:pb-0">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSection(item.id)}
+                  className={`flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#9A3412]/10 text-[#9A3412] dark:bg-[#9A3412]/20 dark:text-[#FDBA74]'
+                      : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="hidden lg:block pt-4 border-t border-stone-200 dark:border-stone-800">
+          <button
+            type="button"
+            onClick={onBackToLibrary}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-stone-600 dark:text-stone-300 hover:text-[#1C1917] dark:hover:text-white rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Return to Public Shelf
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Canvas */}
+      <main className="flex-1 p-6 lg:p-8 max-w-6xl w-full space-y-6">
+        {/* Contextual Breadcrumb Header */}
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-stone-200 dark:border-stone-800">
+          <div>
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              Admin Console / {activeNavLabel}
+            </p>
+            <h1 className="font-serif text-2xl font-medium text-[#1C1917] dark:text-[#F5F2EB]">
+              {activeNavLabel}
+            </h1>
+          </div>
+
+          <button
+            type="button"
+            onClick={loadAdminData}
+            disabled={loading}
+            className="px-3.5 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+
+        {error && (
+          <div className="border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 rounded-lg px-4 py-3 text-sm">
+            {error}
+          </div>
+        )}
+
+        {notice && (
+          <div className="border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 rounded-lg px-4 py-3 text-sm flex items-center gap-2">
+            <Check className="w-4 h-4 shrink-0" />
+            <span>{notice}</span>
+          </div>
+        )}
+
+        {/* SECTION: OVERVIEW */}
+        {section === 'overview' && overview && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5">
+                <p className="text-xs text-stone-500">Total Volumes</p>
+                <p className="text-2xl font-semibold font-mono tabular-nums mt-1">{overview.stats.totalBooks}</p>
+                <p className="text-xs text-stone-400 font-mono tabular-nums mt-1">
+                  {overview.stats.epubCount} EPUB · {overview.stats.pdfCount} PDF
+                </p>
+              </div>
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5">
+                <p className="text-xs text-stone-500">Inbox Queue</p>
+                <p className="text-2xl font-semibold font-mono tabular-nums mt-1">
+                  {overview.stats.inboxPendingCount}
+                </p>
+                <p className="text-xs text-stone-400 mt-1">Files waiting for scan</p>
+              </div>
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5">
+                <p className="text-xs text-stone-500">User Accounts</p>
+                <p className="text-2xl font-semibold font-mono tabular-nums mt-1">{overview.stats.userCount}</p>
+                <p className="text-xs text-stone-400 mt-1">Readers &amp; Admins</p>
+              </div>
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5">
+                <p className="text-xs text-stone-500">Build Release</p>
+                <p className="text-2xl font-semibold font-mono tabular-nums mt-1">{overview.buildVersion}</p>
+                <p className="text-xs text-stone-400 mt-1">PM2 ecosystem ready</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-3">
+                <h2 className="text-sm font-semibold">Local Storage Tree</h2>
+                <dl className="space-y-2.5 text-xs">
+                  <div>
+                    <dt className="text-stone-400">Catalogue Folder</dt>
+                    <dd className="font-mono break-all text-stone-700 dark:text-stone-200">
+                      {overview.storage.libraryDir}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-stone-400">Watch Inbox Folder</dt>
+                    <dd className="font-mono break-all text-stone-700 dark:text-stone-200">
+                      {overview.storage.watchDir}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-stone-400">Cover Cache Folder</dt>
+                    <dd className="font-mono break-all text-stone-700 dark:text-stone-200">
+                      {overview.storage.coversDir}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-3">
+                <h2 className="text-sm font-semibold">Database &amp; VPN Status</h2>
+                <dl className="space-y-2.5 text-xs">
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-stone-400">Active Database Driver</dt>
+                    <dd className="font-mono uppercase">{overview.database.activeClient}</dd>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-stone-400">Client IP Address</dt>
+                    <dd className="font-mono tabular-nums">{overview.vpn.clientIp}</dd>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-stone-400">VPN Subnet Check</dt>
+                    <dd>{overview.vpn.matchesVpnCidr ? 'Matched CIDR' : 'External / Preview Proxy'}</dd>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-stone-400">VPN Strict Enforcement</dt>
+                    <dd>{overview.vpn.strictMode ? 'Enabled (403 outside VPN)' : 'Permissive (Preview/Dev)'}</dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* SECTION: CATALOGUE MANAGER */}
+        {section === 'catalogue' && (
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-sm font-semibold">Upload EPUB or PDF Directly</h2>
+                <p className="text-xs text-stone-500">
+                  Files are stored in the local catalogue tree and automatically enriched online when possible.
+                </p>
+              </div>
+              <label className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center gap-2 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                {uploading ? 'Uploading...' : 'Select EPUB / PDF'}
+                <input
+                  type="file"
+                  accept=".epub,.pdf"
+                  className="hidden"
+                  disabled={uploading}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleUpload(f, 'catalogue');
+                    e.currentTarget.value = '';
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-stone-200 dark:border-stone-800 text-stone-500 bg-stone-50 dark:bg-stone-900/50">
+                    <tr>
+                      <th className="py-3 px-4 font-medium">Title</th>
+                      <th className="py-3 px-4 font-medium">Author</th>
+                      <th className="py-3 px-4 font-medium">Genre</th>
+                      <th className="py-3 px-4 font-medium">Format</th>
+                      <th className="py-3 px-4 font-medium text-right">Size</th>
+                      <th className="py-3 px-4 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-200 dark:divide-stone-800">
+                    {books.map((book) => (
+                      <tr key={book.id} className="hover:bg-stone-50/70 dark:hover:bg-stone-900/40">
+                        <td className="py-3 px-4 font-medium text-stone-900 dark:text-stone-100 max-w-xs truncate">
+                          {book.title}
+                        </td>
+                        <td className="py-3 px-4 text-stone-600 dark:text-stone-300">{book.author}</td>
+                        <td className="py-3 px-4 text-stone-600 dark:text-stone-300">{book.genre}</td>
+                        <td className="py-3 px-4 font-mono uppercase">{book.format}</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-right">
+                          {formatBytes(book.fileSize)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                          <button
+                            type="button"
+                            disabled={enrichingId === book.id}
+                            onClick={() => handleEnrich(book.id)}
+                            title="Lookup author, genre, and cover online"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            {enrichingId === book.id ? 'Looking up...' : 'Enrich'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBook(book);
+                              setEditForm({
+                                title: book.title,
+                                author: book.author,
+                                genre: book.genre,
+                                publishedYear: book.publishedYear,
+                                isbn: book.isbn,
+                                description: book.description,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteAdminBook(book.id);
+                              showNotice(`Removed "${book.title}".`);
+                              await loadAdminData();
+                              onCatalogChanged();
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* SECTION: ACQUIRE FREE BOOKS FROM INTERNET */}
+        {section === 'internet' && (
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold">Search Free Public-Domain EPUB Repositories</h2>
+                <p className="text-xs text-stone-500 mt-1">
+                  Locates freely available EPUBs by title across Project Gutenberg (Gutendex) and Open Library /
+                  Internet Archive, downloads them into your local catalogue, and extracts author and genre metadata.
+                </p>
+              </div>
+              <form onSubmit={handleInternetSearch} className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={netQuery}
+                    onChange={(e) => setNetQuery(e.target.value)}
+                    placeholder="Search title (e.g., Moby Dick, Dracula, The Odyssey, Sherlock Holmes)..."
+                    className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={netSearching}
+                  className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {netSearching ? 'Searching...' : 'Search Free Books'}
+                </button>
+              </form>
+            </div>
+
+            {netResults.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {netResults.map((item) => (
+                  <div
+                    key={item.externalId}
+                    className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-4 flex items-start justify-between gap-4"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <p className="font-serif text-base font-medium truncate">{item.title}</p>
+                      <p className="text-xs text-stone-600 dark:text-stone-300 truncate">{item.author}</p>
+                      <p className="text-xs text-stone-400">
+                        {item.genre} · {item.format.toUpperCase()} · {item.source}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={downloadingExtId === item.externalId}
+                      onClick={() => handleInternetDownload(item)}
+                      className="px-3.5 py-2 text-xs font-medium rounded-lg bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {downloadingExtId === item.externalId ? 'Downloading...' : 'Download'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* SECTION: WATCH FOLDER & PERIODIC SCANNER */}
+        {section === 'scanner' && overview && (
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-semibold">Periodic Inbox Directory Scanner</h2>
+                  <p className="text-xs text-stone-500 mt-1">
+                    Scans <code className="font-mono">{overview.storage.watchDir}</code> every{' '}
+                    <span className="font-mono tabular-nums">{overview.storage.scanIntervalMinutes}</span> minute(s),
+                    moves EPUB/PDF files into <code className="font-mono">{overview.storage.libraryDir}</code>, and
+                    looks up missing metadata online.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await dropSampleIntoInbox();
+                      showNotice(res.message);
+                      await loadAdminData();
+                    }}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                  >
+                    Drop Sample Book into Inbox
+                  </button>
+                  <label className="px-3.5 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer">
+                    Upload to Inbox
+                    <input
+                      type="file"
+                      accept=".epub,.pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleUpload(f, 'inbox');
+                        e.currentTarget.value = '';
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    onClick={handleRunScan}
+                    className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FolderSync className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                    {scanning ? 'Scanning...' : 'Scan Inbox Now'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-stone-200 dark:border-stone-800 text-xs font-semibold">
+                Recent Scan History
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-stone-200 dark:border-stone-800 text-stone-500">
+                    <tr>
+                      <th className="py-2.5 px-4 font-medium">Finished</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Found</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Imported</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Failed</th>
+                      <th className="py-2.5 px-4 font-medium">Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-200 dark:divide-stone-800">
+                    {overview.scanLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 px-4 text-center text-stone-400">
+                          No scan runs recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      overview.scanLogs.map((log) => (
+                        <tr key={log.id}>
+                          <td className="py-2.5 px-4 font-mono tabular-nums whitespace-nowrap">{log.finished_at}</td>
+                          <td className="py-2.5 px-4 font-mono tabular-nums text-right">{log.files_found}</td>
+                          <td className="py-2.5 px-4 font-mono tabular-nums text-right">{log.files_imported}</td>
+                          <td className="py-2.5 px-4 font-mono tabular-nums text-right">{log.files_failed}</td>
+                          <td className="py-2.5 px-4 text-stone-600 dark:text-stone-300">{log.summary}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* SECTION: USERS & ROLES */}
+        {section === 'users' && (
+          <div className="space-y-6">
+            <form
+              onSubmit={handleCreateUser}
+              className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4"
+            >
+              <h2 className="text-sm font-semibold">Create Reader or Administrator Account</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Username"
+                  value={newUser.username}
+                  onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
+                  className="px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                />
+                <input
+                  type="email"
+                  required
+                  placeholder="Email"
+                  value={newUser.email}
+                  onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
+                  className="px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  placeholder="Password (min 8 chars)"
+                  value={newUser.password}
+                  onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+                  className="px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                />
+                <select
+                  value={newUser.role}
+                  onChange={(e) => setNewUser({ ...newUser, role: e.target.value as UserRole })}
+                  className="px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                >
+                  <option value="reader">Reader (Public Only)</option>
+                  <option value="admin">Administrator (Full Access)</option>
+                </select>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add User
+                </button>
+              </div>
+            </form>
+
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-stone-200 dark:border-stone-800 text-stone-500 bg-stone-50 dark:bg-stone-900/50">
+                  <tr>
+                    <th className="py-3 px-4 font-medium">Username</th>
+                    <th className="py-3 px-4 font-medium">Email</th>
+                    <th className="py-3 px-4 font-medium">Role</th>
+                    <th className="py-3 px-4 font-medium">Status</th>
+                    <th className="py-3 px-4 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-200 dark:divide-stone-800">
+                  {usersList.map((u) => (
+                    <tr key={u.id}>
+                      <td className="py-3 px-4 font-medium">{u.username}</td>
+                      <td className="py-3 px-4 text-stone-500">{u.email}</td>
+                      <td className="py-3 px-4">
+                        <select
+                          value={u.role}
+                          disabled={u.id === user.id}
+                          onChange={async (e) => {
+                            await updateAdminUser(u.id, { role: e.target.value as UserRole });
+                            showNotice(`Updated role for ${u.username}.`);
+                            await loadAdminData();
+                          }}
+                          className="px-2 py-1 rounded border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-xs disabled:opacity-50"
+                        >
+                          <option value="reader">Reader</option>
+                          <option value="admin">Administrator</option>
+                        </select>
+                      </td>
+                      <td className="py-3 px-4">{u.is_active ? 'Active' : 'Disabled'}</td>
+                      <td className="py-3 px-4 text-right space-x-2">
+                        <button
+                          type="button"
+                          disabled={u.id === user.id}
+                          onClick={async () => {
+                            await updateAdminUser(u.id, { is_active: !u.is_active });
+                            await loadAdminData();
+                          }}
+                          className="px-2.5 py-1 rounded border border-stone-300 dark:border-stone-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          {u.is_active ? 'Disable' : 'Enable'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={u.id === user.id}
+                          onClick={async () => {
+                            await deleteAdminUser(u.id);
+                            await loadAdminData();
+                          }}
+                          className="px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 disabled:opacity-40 cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* SECTION: VPN, SECURITY & DATABASE */}
+        {section === 'security' && overview && (
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center gap-2">
+                <Database className="w-4 h-4 text-[#9A3412]" />
+                <h2 className="text-sm font-semibold">Database Configuration (.env)</h2>
+              </div>
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <dt className="text-stone-400">Configured DB_CLIENT</dt>
+                  <dd className="font-mono uppercase">{overview.database.configuredClient}</dd>
+                </div>
+                <div>
+                  <dt className="text-stone-400">Active Runtime Driver</dt>
+                  <dd className="font-mono uppercase">{overview.database.activeClient}</dd>
+                </div>
+                <div>
+                  <dt className="text-stone-400">MySQL Host / Database</dt>
+                  <dd className="font-mono">
+                    {overview.database.host} / {overview.database.database}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-stone-400">PM2 Build Version</dt>
+                  <dd className="font-mono tabular-nums">{overview.buildVersion}</dd>
+                </div>
+              </dl>
+              {overview.database.fallbackReason && (
+                <p className="text-xs text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-900 rounded-lg p-3">
+                  {overview.database.fallbackReason}
+                </p>
+              )}
+            </div>
+
+            <form
+              onSubmit={handleSaveSettings}
+              className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-5"
+            >
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-[#9A3412]" />
+                <h2 className="text-sm font-semibold">VPN Access Control &amp; Scanner Settings</h2>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block font-medium text-stone-600 dark:text-stone-300 mb-1">
+                    Directory Scan Interval (minutes)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={settingsForm.scanIntervalMinutes}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, scanIntervalMinutes: Number(e.target.value) || 5 })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-stone-600 dark:text-stone-300 mb-1">
+                    Current Request IP
+                  </label>
+                  <div className="px-3 py-2 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-stone-900/50 font-mono tabular-nums">
+                    {overview.vpn.clientIp} ({overview.vpn.matchesVpnCidr ? 'In VPN Subnet' : 'Outside Subnet'})
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-xs">
+                <label className="block font-medium text-stone-600 dark:text-stone-300 mb-1">
+                  Allowed VPN CIDRs (comma-separated)
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.adminVpnCidrs}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, adminVpnCidrs: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 font-mono"
+                />
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.adminVpnStrict}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, adminVpnStrict: e.target.checked })}
+                    className="rounded border-stone-300 text-[#9A3412] focus:ring-[#9A3412]"
+                  />
+                  <span>
+                    Enforce strict VPN CIDR blocking on <code className="font-mono">/api/admin/*</code> (returns 403
+                    outside allowed subnets)
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.publicCatalogOpen}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, publicCatalogOpen: e.target.checked })}
+                    className="rounded border-stone-300 text-[#9A3412] focus:ring-[#9A3412]"
+                  />
+                  <span>Allow guests to browse the public catalogue before signing in as a Reader</span>
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                className="px-5 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] cursor-pointer"
+              >
+                Save Security &amp; Server Settings
+              </button>
+            </form>
+          </div>
+        )}
+      </main>
+
+      {/* Edit Book Metadata Modal */}
+      {editingBook && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
+              <h3 className="font-serif text-lg font-medium">Edit Book Metadata</h3>
+              <button
+                type="button"
+                onClick={() => setEditingBook(null)}
+                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveBookEdit} className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="block font-medium mb-1">Title</label>
+                <input
+                  type="text"
+                  required
+                  value={editForm.title}
+                  onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium mb-1">Author</label>
+                  <input
+                    type="text"
+                    value={editForm.author}
+                    onChange={(e) => setEditForm({ ...editForm, author: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Genre</label>
+                  <input
+                    type="text"
+                    value={editForm.genre}
+                    onChange={(e) => setEditForm({ ...editForm, genre: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium mb-1">Published Year</label>
+                  <input
+                    type="text"
+                    value={editForm.publishedYear}
+                    onChange={(e) => setEditForm({ ...editForm, publishedYear: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">ISBN</label>
+                  <input
+                    type="text"
+                    value={editForm.isbn}
+                    onChange={(e) => setEditForm({ ...editForm, isbn: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Description</label>
+                <textarea
+                  rows={3}
+                  value={editForm.description}
+                  onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingBook(null)}
+                  className="px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] cursor-pointer"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

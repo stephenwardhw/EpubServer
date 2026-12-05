@@ -1,0 +1,460 @@
+import { BookOpen, Download, Moon, Search, Smartphone, Sun, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { downloadBookFile, fetchBooks } from '../api';
+import type { Book, FacetItem, ServerMeta, User } from '../types';
+import { BookCover } from './BookCover';
+
+interface PublicLibraryProps {
+  meta: ServerMeta | null;
+  user: User | null;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
+  onReadBook: (book: Book) => void;
+  onOpenOpds: () => void;
+  onOpenAuth: () => void;
+  refreshSignal: number;
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function PublicLibrary({
+  meta,
+  user,
+  darkMode,
+  onToggleDarkMode,
+  onReadBook,
+  onOpenOpds,
+  onOpenAuth,
+  refreshSignal,
+}: PublicLibraryProps) {
+  const [books, setBooks] = useState<Book[]>([]);
+  const [genres, setGenres] = useState<FacetItem[]>([]);
+  const [authors, setAuthors] = useState<FacetItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [authRequiredError, setAuthRequiredError] = useState(false);
+  const [error, setError] = useState('');
+
+  const [query, setQuery] = useState('');
+  const [selectedGenre, setSelectedGenre] = useState('all');
+  const [selectedAuthor, setSelectedAuthor] = useState('all');
+  const [selectedFormat, setSelectedFormat] = useState<'all' | 'epub' | 'pdf'>('all');
+  const [selectedBook, setSelectedBook] = useState<Book | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      setError('');
+      setAuthRequiredError(false);
+      try {
+        const res = await fetchBooks({
+          q: query.trim(),
+          genre: selectedGenre,
+          author: selectedAuthor,
+          format: selectedFormat,
+        });
+        if (!active) return;
+        setBooks(res.books);
+        setGenres(res.facets.genres);
+        setAuthors(res.facets.authors);
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Unable to load catalog';
+        if (msg.toLowerCase().includes('sign in')) {
+          setAuthRequiredError(true);
+        } else {
+          setError(msg);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }, 150);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [query, selectedGenre, selectedAuthor, selectedFormat, user?.id, refreshSignal]);
+
+  const featuredBook = books[0] || null;
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] flex flex-col">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-10 md:py-14 space-y-12">
+        {/* Curatorial Hero Split */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+          <div className="lg:col-span-7 flex flex-col justify-between py-2 space-y-6">
+            <div className="space-y-4">
+              <p className="text-xs font-sans uppercase tracking-widest text-stone-500 dark:text-stone-400">
+                Personal Digital Library · OPDS &amp; Direct Reader
+              </p>
+              <h1 className="font-serif text-4xl md:text-5xl leading-[1.12] font-medium text-[#1C1917] dark:text-[#F5F2EB] text-balance max-w-2xl">
+                A quiet reading room for your local EPUB and PDF collection.
+              </h1>
+              <p className="text-base text-stone-600 dark:text-stone-300 leading-relaxed max-w-xl">
+                Read directly in the browser with saved progress, search your local shelves by title, author, or
+                genre, or connect Moon+ Reader on Android via OPDS.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              {featuredBook ? (
+                <button
+                  type="button"
+                  onClick={() => onReadBook(featuredBook)}
+                  className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <BookOpen className="w-4 h-4" />
+                  Read Featured Volume
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={onOpenOpds}
+                className="px-5 py-2.5 text-sm font-medium rounded-lg border border-stone-300 dark:border-stone-700 text-[#1C1917] dark:text-[#F5F2EB] hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Smartphone className="w-4 h-4" />
+                Connect Moon+ Reader
+              </button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-5">
+            <div className="h-64 sm:h-80 lg:h-full min-h-[280px] rounded-xl overflow-hidden border border-stone-200 dark:border-stone-800 bg-stone-100 dark:bg-stone-900">
+              <img
+                src="/src/assets/images/hero_library_reading_room_1796494732796.jpg"
+                alt="Sunlit oak reading table with linen-bound volumes and brass desk lamp"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Full-Width Search & Filter Ribbon */}
+        <section
+          id="catalog-shelf"
+          className="border-y border-stone-200 dark:border-stone-800 py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+        >
+          <div className="relative flex-1 max-w-xl">
+            <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search local collection by title, author, or genre..."
+              aria-label="Search books by title, author, or genre"
+              className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Author select */}
+            <select
+              value={selectedAuthor}
+              onChange={(e) => setSelectedAuthor(e.target.value)}
+              aria-label="Filter by author"
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412] cursor-pointer"
+            >
+              <option value="all">All Authors ({authors.length})</option>
+              {authors.map((a) => (
+                <option key={a.name} value={a.name}>
+                  {a.name} ({a.count})
+                </option>
+              ))}
+            </select>
+
+            {/* Format segmented buttons */}
+            <div className="flex items-center gap-1 p-1 bg-stone-100 dark:bg-stone-900 rounded-lg border border-stone-200 dark:border-stone-800">
+              {(['all', 'epub', 'pdf'] as const).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setSelectedFormat(fmt)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap uppercase ${
+                    selectedFormat === fmt
+                      ? 'bg-white dark:bg-stone-800 text-[#1C1917] dark:text-white shadow-xs'
+                      : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white'
+                  }`}
+                >
+                  {fmt === 'all' ? 'All' : fmt}
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Genre Browse Tabs */}
+        <section id="genre-browse" className="space-y-6">
+          <div className="flex items-center justify-between gap-4 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setSelectedGenre('all')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  selectedGenre === 'all'
+                    ? 'bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917]'
+                    : 'text-stone-600 dark:text-stone-400 hover:bg-stone-200/60 dark:hover:bg-stone-800'
+                }`}
+              >
+                All Genres
+              </button>
+              {genres.map((g) => (
+                <button
+                  key={g.name}
+                  type="button"
+                  onClick={() => setSelectedGenre(g.name)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    selectedGenre === g.name
+                      ? 'bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917]'
+                      : 'text-stone-600 dark:text-stone-400 hover:bg-stone-200/60 dark:hover:bg-stone-800'
+                  }`}
+                >
+                  {g.name} <span className="font-mono tabular-nums opacity-70">({g.count})</span>
+                </button>
+              ))}
+            </div>
+
+            <p className="text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums">
+              {books.length} {books.length === 1 ? 'volume' : 'volumes'}
+            </p>
+          </div>
+
+          {/* Catalog Grid */}
+          {authRequiredError ? (
+            <div className="border border-stone-200 dark:border-stone-800 rounded-xl p-10 text-center space-y-4 bg-[#F5F2EB]/60 dark:bg-[#1A1816]">
+              <h2 className="font-serif text-2xl font-medium">Private Library Access</h2>
+              <p className="text-sm text-stone-600 dark:text-stone-300 max-w-md mx-auto">
+                This library requires a Reader or Administrator account to browse and read books.
+              </p>
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] cursor-pointer"
+              >
+                Sign In to Browse
+              </button>
+            </div>
+          ) : error ? (
+            <div className="border border-red-200 dark:border-red-900 rounded-xl p-6 text-sm text-red-700 dark:text-red-400">
+              {error}
+            </div>
+          ) : loading ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="space-y-3 animate-pulse">
+                  <div className="aspect-[3/4] rounded-lg bg-stone-200 dark:bg-stone-800" />
+                  <div className="h-5 w-3/4 bg-stone-200 dark:bg-stone-800 rounded" />
+                  <div className="h-3.5 w-1/2 bg-stone-200 dark:bg-stone-800 rounded" />
+                </div>
+              ))}
+            </div>
+          ) : books.length === 0 ? (
+            <div className="border border-stone-200 dark:border-stone-800 rounded-xl p-12 text-center space-y-3">
+              <p className="font-serif text-xl text-[#1C1917] dark:text-[#F5F2EB]">No matching volumes found</p>
+              <p className="text-sm text-stone-500 dark:text-stone-400">
+                Try clearing your search filter or ask an administrator to import books from the internet or watch
+                folder.
+              </p>
+              {(query || selectedGenre !== 'all' || selectedAuthor !== 'all' || selectedFormat !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    setSelectedGenre('all');
+                    setSelectedAuthor('all');
+                    setSelectedFormat('all');
+                  }}
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-7 gap-y-10">
+              {books.map((book) => (
+                <article key={book.id} className="group flex flex-col justify-between space-y-3">
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBook(book)}
+                      className="w-full block text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded-lg cursor-pointer"
+                    >
+                      <BookCover
+                        title={book.title}
+                        author={book.author}
+                        format={book.format}
+                        coverPath={book.coverPath}
+                        className="aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800"
+                      />
+                    </button>
+
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBook(book)}
+                        className="text-left block w-full cursor-pointer"
+                      >
+                        <h3 className="font-serif text-lg leading-snug font-medium text-[#1C1917] dark:text-[#F5F2EB] group-hover:text-[#9A3412] transition-colors line-clamp-2">
+                          {book.title}
+                        </h3>
+                      </button>
+                      <p className="text-sm text-stone-600 dark:text-stone-300 truncate">{book.author}</p>
+                      <div className="flex items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400 flex-wrap">
+                        <span>{book.genre}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="uppercase font-mono">{book.format}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">{formatBytes(book.fileSize)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onReadBook(book)}
+                      className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer py-1 whitespace-nowrap"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      {book.progress && book.progress.percentage > 0
+                        ? `Resume (${book.progress.percentage}%)`
+                        : 'Read Now'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadBookFile(book)}
+                      title="Download file to device"
+                      className="text-xs text-stone-500 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      </main>
+
+      {/* Book Detail Modal */}
+      {selectedBook && (
+        <div className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-[#FBF9F5] dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden">
+            <div className="flex justify-end px-5 pt-4">
+              <button
+                type="button"
+                onClick={() => setSelectedBook(null)}
+                className="p-1.5 rounded-lg hover:bg-stone-200/60 dark:hover:bg-stone-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="px-6 pb-7 pt-1 grid grid-cols-1 sm:grid-cols-12 gap-6 items-start">
+              <div className="sm:col-span-5">
+                <BookCover
+                  title={selectedBook.title}
+                  author={selectedBook.author}
+                  format={selectedBook.format}
+                  coverPath={selectedBook.coverPath}
+                  className="aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800"
+                />
+              </div>
+              <div className="sm:col-span-7 space-y-4">
+                <div className="space-y-1.5">
+                  <p className="text-xs uppercase tracking-widest text-stone-500 dark:text-stone-400">
+                    {selectedBook.genre} · {selectedBook.format.toUpperCase()}
+                  </p>
+                  <h2 className="font-serif text-2xl font-medium leading-tight">{selectedBook.title}</h2>
+                  <p className="text-sm text-stone-600 dark:text-stone-300">by {selectedBook.author}</p>
+                </div>
+
+                <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
+                  {selectedBook.description || 'Local volume indexed in the Folio archival catalog.'}
+                </p>
+
+                <dl className="grid grid-cols-2 gap-y-2 gap-x-4 pt-3 border-t border-stone-200 dark:border-stone-800 text-xs">
+                  <div>
+                    <dt className="text-stone-400">Published</dt>
+                    <dd className="font-mono tabular-nums">{selectedBook.publishedYear || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-stone-400">File Size</dt>
+                    <dd className="font-mono tabular-nums">{formatBytes(selectedBook.fileSize)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-stone-400">Language</dt>
+                    <dd className="uppercase font-mono">{selectedBook.language || 'en'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-stone-400">ISBN</dt>
+                    <dd className="font-mono tabular-nums truncate">{selectedBook.isbn || '—'}</dd>
+                  </div>
+                </dl>
+
+                <div className="pt-2 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedBook;
+                      setSelectedBook(null);
+                      onReadBook(target);
+                    }}
+                    className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <BookOpen className="w-4 h-4" />
+                    Open Reader
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadBookFile(selectedBook)}
+                    className="px-4 py-2.5 text-sm font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    Download {selectedBook.format.toUpperCase()}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quiet Editorial Footer with Required X.X.X Build Number */}
+      <footer className="border-t border-stone-200 dark:border-stone-800 py-6 px-6">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-stone-500 dark:text-stone-400">
+          <div className="flex items-center gap-3">
+            <span className="font-serif text-sm text-[#1C1917] dark:text-[#F5F2EB]">Folio Book Server</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">Build {meta?.buildVersion || '1.2.0'}</span>
+          </div>
+
+          <div className="flex items-center gap-5">
+            <button
+              type="button"
+              onClick={onOpenOpds}
+              className="hover:text-[#1C1917] dark:hover:text-white transition-colors cursor-pointer"
+            >
+              OPDS Catalog
+            </button>
+            <button
+              type="button"
+              onClick={onToggleDarkMode}
+              className="inline-flex items-center gap-1.5 hover:text-[#1C1917] dark:hover:text-white transition-colors cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              {darkMode ? 'Paper Light' : 'Night Slate'}
+            </button>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

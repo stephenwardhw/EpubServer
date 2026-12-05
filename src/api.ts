@@ -1,0 +1,248 @@
+import type { AdminOverview, Book, FacetItem, InternetBookResult, ScanLog, ServerMeta, User, UserRole } from './types';
+
+// Session token held strictly in JS memory (never written to localStorage/sessionStorage)
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  if (authToken) {
+    headers.set('Authorization', `Bearer ${authToken}`);
+  }
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type') && options.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const resp = await fetch(url, { ...options, headers });
+  const text = await resp.text();
+  let data: unknown = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: text || 'Unexpected server response' };
+  }
+
+  if (!resp.ok) {
+    const errObj = data as { error?: string };
+    throw new Error(errObj.error || `Request failed (${resp.status})`);
+  }
+  return data as T;
+}
+
+export async function fetchServerMeta(): Promise<ServerMeta> {
+  return apiRequest<ServerMeta>('/api/meta');
+}
+
+export async function fetchAuthStatus(): Promise<{
+  hasAdmin: boolean;
+  publicCatalogOpen: boolean;
+  user: User | null;
+}> {
+  return apiRequest('/api/auth/status');
+}
+
+export async function setupInitialAdmin(input: {
+  username: string;
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: User }> {
+  const res = await apiRequest<{ token: string; user: User }>('/api/auth/setup-admin', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  setAuthToken(res.token);
+  return res;
+}
+
+export async function registerReader(input: {
+  username: string;
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: User }> {
+  const res = await apiRequest<{ token: string; user: User }>('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  setAuthToken(res.token);
+  return res;
+}
+
+export async function loginAccount(input: {
+  identifier: string;
+  password: string;
+}): Promise<{ token: string; user: User }> {
+  const res = await apiRequest<{ token: string; user: User }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  setAuthToken(res.token);
+  return res;
+}
+
+export async function fetchBooks(filters: {
+  q?: string;
+  genre?: string;
+  author?: string;
+  format?: string;
+}): Promise<{
+  books: Book[];
+  facets: { genres: FacetItem[]; authors: FacetItem[] };
+}> {
+  const params = new URLSearchParams();
+  if (filters.q) params.set('q', filters.q);
+  if (filters.genre && filters.genre !== 'all') params.set('genre', filters.genre);
+  if (filters.author && filters.author !== 'all') params.set('author', filters.author);
+  if (filters.format && filters.format !== 'all') params.set('format', filters.format);
+  const qs = params.toString();
+  return apiRequest(`/api/books${qs ? `?${qs}` : ''}`);
+}
+
+export async function fetchBookBinary(bookId: number): Promise<ArrayBuffer> {
+  const headers = new Headers();
+  if (authToken) {
+    headers.set('Authorization', `Bearer ${authToken}`);
+  }
+  const resp = await fetch(`/api/books/${bookId}/content`, { headers });
+  if (!resp.ok) {
+    throw new Error(`Unable to load book content (${resp.status})`);
+  }
+  return resp.arrayBuffer();
+}
+
+export async function downloadBookFile(book: Book): Promise<void> {
+  const headers = new Headers();
+  if (authToken) {
+    headers.set('Authorization', `Bearer ${authToken}`);
+  }
+  const resp = await fetch(`/api/books/${book.id}/content?download=1`, { headers });
+  if (!resp.ok) {
+    throw new Error(`Unable to download book (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = book.filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function saveReadingProgress(bookId: number, location: string, percentage: number): Promise<void> {
+  if (!authToken) return;
+  await apiRequest(`/api/books/${bookId}/progress`, {
+    method: 'POST',
+    body: JSON.stringify({ location, percentage }),
+  });
+}
+
+// Admin API
+export async function fetchAdminOverview(): Promise<AdminOverview> {
+  return apiRequest('/api/admin/overview');
+}
+
+export async function fetchAdminBooks(): Promise<{ books: Book[] }> {
+  return apiRequest('/api/admin/books');
+}
+
+export async function updateAdminBook(
+  id: number,
+  data: Partial<Pick<Book, 'title' | 'author' | 'genre' | 'publishedYear' | 'isbn' | 'description'>>
+): Promise<{ book: Book }> {
+  return apiRequest(`/api/admin/books/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function enrichAdminBook(id: number): Promise<{ enriched: boolean; book: Book }> {
+  return apiRequest(`/api/admin/books/${id}/enrich`, {
+    method: 'POST',
+  });
+}
+
+export async function deleteAdminBook(id: number): Promise<void> {
+  await apiRequest(`/api/admin/books/${id}`, { method: 'DELETE' });
+}
+
+export async function uploadBookFile(file: File, target: 'catalogue' | 'inbox'): Promise<{ message?: string; book?: Book }> {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('target', target);
+  return apiRequest('/api/admin/upload', {
+    method: 'POST',
+    body: form,
+  });
+}
+
+export async function dropSampleIntoInbox(): Promise<{ filename: string; message: string }> {
+  return apiRequest('/api/admin/inbox/drop-sample', { method: 'POST' });
+}
+
+export async function runInboxScan(): Promise<{
+  result: { filesFound: number; filesImported: number; filesFailed: number; summary: string };
+  scanLogs: ScanLog[];
+}> {
+  return apiRequest('/api/admin/scan', { method: 'POST' });
+}
+
+export async function searchInternetBooks(q: string): Promise<{ results: InternetBookResult[] }> {
+  return apiRequest(`/api/admin/internet/search?q=${encodeURIComponent(q)}`);
+}
+
+export async function downloadInternetBook(book: InternetBookResult): Promise<{ book: { id: number; title: string } }> {
+  return apiRequest('/api/admin/internet/download', {
+    method: 'POST',
+    body: JSON.stringify(book),
+  });
+}
+
+export async function fetchAdminUsers(): Promise<{ users: User[] }> {
+  return apiRequest('/api/admin/users');
+}
+
+export async function createAdminUser(input: {
+  username: string;
+  email: string;
+  password: string;
+  role: UserRole;
+}): Promise<{ user: User }> {
+  return apiRequest('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateAdminUser(
+  id: number,
+  data: { role?: UserRole; is_active?: boolean }
+): Promise<{ user: User }> {
+  return apiRequest(`/api/admin/users/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteAdminUser(id: number): Promise<void> {
+  await apiRequest(`/api/admin/users/${id}`, { method: 'DELETE' });
+}
+
+export async function saveAdminSettings(settings: {
+  scanIntervalMinutes?: number;
+  adminVpnStrict?: boolean;
+  adminVpnCidrs?: string;
+  publicCatalogOpen?: boolean;
+}): Promise<void> {
+  await apiRequest('/api/admin/settings', {
+    method: 'POST',
+    body: JSON.stringify(settings),
+  });
+}

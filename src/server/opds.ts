@@ -1,0 +1,328 @@
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { config, isPathInside } from './config.ts';
+import { dbAll, dbGet } from './db.ts';
+
+interface OpdsBookRow {
+  id: number;
+  title: string;
+  author: string;
+  genre: string;
+  description: string;
+  language: string;
+  published_year: string;
+  format: 'epub' | 'pdf';
+  filename: string;
+  file_path: string;
+  file_size: number;
+  cover_path: string;
+  added_at: string;
+}
+
+function escapeXml(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function toIsoDate(val: string | undefined): string {
+  if (!val) return new Date().toISOString();
+  const d = new Date(val.includes('T') ? val : val.replace(' ', 'T') + 'Z');
+  return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+}
+
+function getBaseUrl(req: express.Request): string {
+  const proto = req.headers['x-forwarded-proto']
+    ? String(req.headers['x-forwarded-proto']).split(',')[0].trim()
+    : req.protocol;
+  const host = req.get('host') || `localhost:${config.port}`;
+  return `${proto}://${host}`;
+}
+
+function renderAcquisitionEntries(books: OpdsBookRow[], baseUrl: string): string {
+  return books
+    .map((book) => {
+      const mimeType = book.format === 'pdf' ? 'application/pdf' : 'application/epub+zip';
+      const downloadUrl = `${baseUrl}/opds/download/${book.id}`;
+      const coverTag = book.cover_path
+        ? `\n    <link rel="http://opds-spec.org/image" href="${escapeXml(
+            book.cover_path.startsWith('http') ? book.cover_path : `${baseUrl}${book.cover_path}`
+          )}" type="image/jpeg"/>\n    <link rel="http://opds-spec.org/image/thumbnail" href="${escapeXml(
+            book.cover_path.startsWith('http') ? book.cover_path : `${baseUrl}${book.cover_path}`
+          )}" type="image/jpeg"/>`
+        : '';
+
+      return `  <entry>
+    <title>${escapeXml(book.title)}</title>
+    <id>urn:folio:book:${book.id}</id>
+    <updated>${escapeXml(toIsoDate(book.added_at))}</updated>
+    <author>
+      <name>${escapeXml(book.author)}</name>
+    </author>
+    <category term="${escapeXml(book.genre)}" label="${escapeXml(book.genre)}"/>
+    <dc:language xmlns:dc="http://purl.org/dc/terms/">${escapeXml(book.language || 'en')}</dc:language>
+    <summary type="text">${escapeXml(book.description || `${book.title} by ${book.author}`)}</summary>
+    <link rel="http://opds-spec.org/acquisition" href="${escapeXml(downloadUrl)}" type="${mimeType}" length="${book.file_size}"/>${coverTag}
+  </entry>`;
+    })
+    .join('\n');
+}
+
+function wrapFeed(opts: {
+  id: string;
+  title: string;
+  selfHref: string;
+  baseUrl: string;
+  entriesXml: string;
+}): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>${escapeXml(opts.id)}</id>
+  <title>${escapeXml(opts.title)}</title>
+  <updated>${new Date().toISOString()}</updated>
+  <author><name>Folio Book Server</name></author>
+  <link rel="self" href="${escapeXml(opts.selfHref)}" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <link rel="start" href="${escapeXml(opts.baseUrl)}/opds" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="search" href="${escapeXml(opts.baseUrl)}/opds/search.xml" type="application/opensearchdescription+xml"/>
+${opts.entriesXml}
+</feed>`;
+}
+
+export function createOpdsRouter(): express.Router {
+  const router = express.Router();
+
+  // Enforce Basic Auth when public catalog is closed
+  router.use((req, res, next) => {
+    if (!config.publicCatalogOpen && !req.user) {
+      res.setHeader('WWW-Authenticate', 'Basic realm="Folio OPDS Library"');
+      res.status(401).send('Authentication required for OPDS catalog.');
+      return;
+    }
+    next();
+  });
+
+  // Root Navigation Feed (Moon+ Reader entry point)
+  router.get('/', (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const now = new Date().toISOString();
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:folio:root</id>
+  <title>Folio Book Server</title>
+  <updated>${now}</updated>
+  <author><name>Folio Library</name></author>
+  <link rel="self" href="${escapeXml(baseUrl)}/opds" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="start" href="${escapeXml(baseUrl)}/opds" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="search" href="${escapeXml(baseUrl)}/opds/search.xml" type="application/opensearchdescription+xml"/>
+  <entry>
+    <title>All Books</title>
+    <id>urn:folio:all</id>
+    <updated>${now}</updated>
+    <content type="text">Browse every EPUB and PDF volume in the local catalogue.</content>
+    <link rel="subsection" href="${escapeXml(baseUrl)}/opds/books" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <title>Recent Additions</title>
+    <id>urn:folio:recent</id>
+    <updated>${now}</updated>
+    <content type="text">Recently imported and downloaded books.</content>
+    <link rel="subsection" href="${escapeXml(baseUrl)}/opds/recent" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <title>Browse by Genre</title>
+    <id>urn:folio:genres</id>
+    <updated>${now}</updated>
+    <content type="text">Explore the collection grouped by literary genre.</content>
+    <link rel="subsection" href="${escapeXml(baseUrl)}/opds/genres" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  </entry>
+  <entry>
+    <title>Browse by Author</title>
+    <id>urn:folio:authors</id>
+    <updated>${now}</updated>
+    <content type="text">Explore the collection grouped by author.</content>
+    <link rel="subsection" href="${escapeXml(baseUrl)}/opds/authors" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  </entry>
+</feed>`;
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8');
+    res.send(xml);
+  });
+
+  router.get('/search.xml', (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>Folio Search</ShortName>
+  <Description>Search books in Folio by title, author, or genre.</Description>
+  <Url type="application/atom+xml;profile=opds-catalog;kind=acquisition" template="${escapeXml(baseUrl)}/opds/search?q={searchTerms}"/>
+</OpenSearchDescription>`;
+    res.setHeader('Content-Type', 'application/opensearchdescription+xml; charset=utf-8');
+    res.send(xml);
+  });
+
+  router.get('/books', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const books = await dbAll<OpdsBookRow>('SELECT * FROM books ORDER BY title ASC');
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: 'urn:folio:books',
+        title: 'All Books — Folio',
+        selfHref: `${baseUrl}/opds/books`,
+        baseUrl,
+        entriesXml: renderAcquisitionEntries(books, baseUrl),
+      })
+    );
+  });
+
+  router.get('/recent', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const books = await dbAll<OpdsBookRow>('SELECT * FROM books ORDER BY added_at DESC, id DESC LIMIT 50');
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: 'urn:folio:recent',
+        title: 'Recent Additions — Folio',
+        selfHref: `${baseUrl}/opds/recent`,
+        baseUrl,
+        entriesXml: renderAcquisitionEntries(books, baseUrl),
+      })
+    );
+  });
+
+  router.get('/genres', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const rows = await dbAll<{ genre: string; count: number }>(
+      'SELECT genre, COUNT(*) as count FROM books GROUP BY genre ORDER BY genre ASC'
+    );
+    const now = new Date().toISOString();
+    const entries = rows
+      .map(
+        (r) => `  <entry>
+    <title>${escapeXml(r.genre)} (${r.count})</title>
+    <id>urn:folio:genre:${escapeXml(r.genre)}</id>
+    <updated>${now}</updated>
+    <content type="text">${r.count} volume(s)</content>
+    <link rel="subsection" href="${escapeXml(baseUrl)}/opds/genres/${encodeURIComponent(r.genre)}" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>`
+      )
+      .join('\n');
+
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: 'urn:folio:genres',
+        title: 'Genres — Folio',
+        selfHref: `${baseUrl}/opds/genres`,
+        baseUrl,
+        entriesXml: entries,
+      })
+    );
+  });
+
+  router.get('/genres/:genre', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const genre = req.params.genre;
+    const books = await dbAll<OpdsBookRow>('SELECT * FROM books WHERE genre = ? ORDER BY title ASC', [genre]);
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: `urn:folio:genre:${genre}`,
+        title: `${genre} — Folio`,
+        selfHref: `${baseUrl}/opds/genres/${encodeURIComponent(genre)}`,
+        baseUrl,
+        entriesXml: renderAcquisitionEntries(books, baseUrl),
+      })
+    );
+  });
+
+  router.get('/authors', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const rows = await dbAll<{ author: string; count: number }>(
+      'SELECT author, COUNT(*) as count FROM books GROUP BY author ORDER BY author ASC'
+    );
+    const now = new Date().toISOString();
+    const entries = rows
+      .map(
+        (r) => `  <entry>
+    <title>${escapeXml(r.author)} (${r.count})</title>
+    <id>urn:folio:author:${escapeXml(r.author)}</id>
+    <updated>${now}</updated>
+    <content type="text">${r.count} volume(s)</content>
+    <link rel="subsection" href="${escapeXml(baseUrl)}/opds/authors/${encodeURIComponent(r.author)}" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>`
+      )
+      .join('\n');
+
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: 'urn:folio:authors',
+        title: 'Authors — Folio',
+        selfHref: `${baseUrl}/opds/authors`,
+        baseUrl,
+        entriesXml: entries,
+      })
+    );
+  });
+
+  router.get('/authors/:author', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const author = req.params.author;
+    const books = await dbAll<OpdsBookRow>('SELECT * FROM books WHERE author = ? ORDER BY title ASC', [author]);
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: `urn:folio:author:${author}`,
+        title: `${author} — Folio`,
+        selfHref: `${baseUrl}/opds/authors/${encodeURIComponent(author)}`,
+        baseUrl,
+        entriesXml: renderAcquisitionEntries(books, baseUrl),
+      })
+    );
+  });
+
+  router.get('/search', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const q = String(req.query.q || '').trim();
+    const like = `%${q}%`;
+    const books = q
+      ? await dbAll<OpdsBookRow>(
+          'SELECT * FROM books WHERE title LIKE ? OR author LIKE ? OR genre LIKE ? ORDER BY title ASC',
+          [like, like, like]
+        )
+      : await dbAll<OpdsBookRow>('SELECT * FROM books ORDER BY title ASC LIMIT 30');
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: `urn:folio:search:${q}`,
+        title: `Search: ${q || 'All'} — Folio`,
+        selfHref: `${baseUrl}/opds/search?q=${encodeURIComponent(q)}`,
+        baseUrl,
+        entriesXml: renderAcquisitionEntries(books, baseUrl),
+      })
+    );
+  });
+
+  router.get('/download/:id', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).send('Invalid book ID');
+      return;
+    }
+    const book = await dbGet<OpdsBookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!book || !fs.existsSync(book.file_path) || !isPathInside(config.libraryDir, book.file_path)) {
+      res.status(404).send('Book file not found');
+      return;
+    }
+    const mimeType = book.format === 'pdf' ? 'application/pdf' : 'application/epub+zip';
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(book.filename)}"`);
+    fs.createReadStream(book.file_path).pipe(res);
+  });
+
+  return router;
+}

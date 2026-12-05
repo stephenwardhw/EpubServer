@@ -1,0 +1,102 @@
+export type UserRole = 'reader' | 'admin';
+
+export interface User {
+  id: number;
+  username: string;
+  email: string;
+  role: UserRole;
+  is_active: number;
+  created_at: string;
+}
+
+export interface Book {
+  id: number;
+  title: string;
+  author: string;
+  genre: string;
+  description: string;
+  language: string;
+  isbn: string;
+  publishedYear: string;
+  format: 'epub' | 'pdf';
+  filename: string;
+  fileSize: number;
+  coverPath: string;
+  source: string;
+  metadataEnriched: boolean;
+  addedAt: string;
+  progress: {
+    location: string;
+    percentage: number;
+  } | null;
+}
+
+export interface FacetItem {
+  name: string;
+  count: number;
+}
+
+export interface ServerMeta {
+  buildVersion: string;
+  publicCatalogOpen: boolean;
+  hasAdmin: boolean;
+  opdsUrl: string;
+  openSearchUrl: string;
+  vpnEligible: boolean;
+}
+
+export interface ScanLog {
+  id: number;
+  started_at: string;
+  finished_at: string;
+  files_found: number;
+  files_imported: number;
+  files_failed: number;
+  summary: string;
+}
+
+export interface AdminOverview {
+  buildVersion: string;
+  stats: {
+    totalBooks: number;
+    epubCount: number;
+    pdfCount: number;
+    userCount: number;
+    inboxPendingCount: number;
+  };
+  database: {
+    configuredClient: 'mysql' | 'sqlite';
+    activeClient: 'mysql' | 'sqlite';
+    host: string;
+    database: string;
+    fallbackReason?: string;
+  };
+  storage: {
+    libraryDir: string;
+    watchDir: string;
+    coversDir: string;
+    scanIntervalMinutes: number;
+  };
+  vpn: {
+    clientIp: string;
+    matchesVpnCidr: boolean;
+    strictMode: boolean;
+    allowedCidrs: string[];
+  };
+  publicCatalogOpen: boolean;
+  scanLogs: ScanLog[];
+}
+
+export interface InternetBookResult {
+  externalId: string;
+  source: 'gutenberg' | 'openlibrary';
+  title: string;
+  author: string;
+  genre: string;
+  format: 'epub' | 'pdf';
+  downloadUrl: string;
+  coverUrl: string;
+  language: string;
+  publishedYear: string;
+  downloadCount?: number;
+}

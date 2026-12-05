@@ -1,0 +1,891 @@
+import express from 'express';
+import fs from 'fs';
+import multer from 'multer';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import {
+  attachUserIfPresent,
+  createSessionToken,
+  hashPassword,
+  requireAdmin,
+  requireAuth,
+  verifyPassword,
+} from './src/server/auth.ts';
+import { config, ensureDirectories, isPathInside } from './src/server/config.ts';
+import { dbAll, dbGet, dbRun, dbStatus, getSetting, initDatabase, setSetting } from './src/server/db.ts';
+import { downloadFreeBookToCatalogue, sanitizeFilename, searchFreeInternetBooks } from './src/server/internetBooks.ts';
+import { enrichMetadataOnline, extractLocalEpubMetadata, extractLocalPdfMetadata } from './src/server/metadata.ts';
+import { createOpdsRouter } from './src/server/opds.ts';
+import { getRecentScanLogs, scanInboxDirectory, scheduleScanner, startPeriodicScanner } from './src/server/scanner.ts';
+import { seedStarterCollectionIfEmpty } from './src/server/seed.ts';
+import { getVpnStatus, requireAdminVpn } from './src/server/vpnGuard.ts';
+
+interface BookRow {
+  id: number;
+  title: string;
+  author: string;
+  genre: string;
+  description: string;
+  language: string;
+  isbn: string;
+  published_year: string;
+  format: 'epub' | 'pdf';
+  filename: string;
+  file_path: string;
+  file_size: number;
+  cover_path: string;
+  source: string;
+  external_id: string;
+  metadata_enriched: number;
+  added_at: string;
+  updated_at: string;
+}
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 },
+});
+
+function serializeBook(b: BookRow, progress?: { location: string; percentage: number }) {
+  return {
+    id: b.id,
+    title: b.title,
+    author: b.author,
+    genre: b.genre,
+    description: b.description,
+    language: b.language,
+    isbn: b.isbn,
+    publishedYear: b.published_year,
+    format: b.format,
+    filename: b.filename,
+    fileSize: Number(b.file_size || 0),
+    coverPath: b.cover_path,
+    source: b.source,
+    metadataEnriched: Boolean(b.metadata_enriched),
+    addedAt: b.added_at,
+    progress: progress || null,
+  };
+}
+
+async function startServer() {
+  ensureDirectories();
+  await initDatabase();
+  await seedStarterCollectionIfEmpty();
+
+  // Sync persisted runtime settings if present
+  const openSetting = await getSetting('public_catalog_open');
+  if (openSetting !== null) {
+    config.publicCatalogOpen = openSetting === 'true';
+  }
+
+  await startPeriodicScanner();
+
+  const app = express();
+  if (config.trustProxy) {
+    app.set('trust proxy', true);
+  }
+
+  app.use(express.json({ limit: '2mb' }));
+  app.use(attachUserIfPresent);
+
+  // Serve extracted covers safely
+  app.use('/covers', express.static(config.coversDir));
+
+  // OPDS 1.2 Catalog for Moon+ Reader & e-readers
+  app.use('/opds', createOpdsRouter());
+
+  // Public server metadata (safe, no secrets)
+  app.get('/api/meta', async (req, res) => {
+    const adminRow = await dbGet<{ count: number }>(
+      "SELECT COUNT(*) as count FROM users WHERE role = 'admin' AND is_active = 1"
+    );
+    const proto = req.headers['x-forwarded-proto']
+      ? String(req.headers['x-forwarded-proto']).split(',')[0].trim()
+      : req.protocol;
+    const host = req.get('host') || `localhost:${config.port}`;
+    const baseUrl = `${proto}://${host}`;
+    const vpn = await getVpnStatus(req);
+
+    res.json({
+      buildVersion: config.buildVersion,
+      publicCatalogOpen: config.publicCatalogOpen,
+      hasAdmin: Number(adminRow?.count || 0) > 0,
+      opdsUrl: `${baseUrl}/opds`,
+      openSearchUrl: `${baseUrl}/opds/search.xml`,
+      vpnEligible: !vpn.strictMode || vpn.matchesVpnCidr,
+    });
+  });
+
+  // Authentication status & accounts
+  app.get('/api/auth/status', async (req, res) => {
+    const adminRow = await dbGet<{ count: number }>(
+      "SELECT COUNT(*) as count FROM users WHERE role = 'admin' AND is_active = 1"
+    );
+    res.json({
+      hasAdmin: Number(adminRow?.count || 0) > 0,
+      publicCatalogOpen: config.publicCatalogOpen,
+      user: req.user || null,
+    });
+  });
+
+  app.post('/api/auth/setup-admin', async (req, res) => {
+    const existingAdmin = await dbGet<{ id: number }>("SELECT id FROM users WHERE role = 'admin' LIMIT 1");
+    if (existingAdmin) {
+      res.status(409).json({ error: 'An administrator account already exists.' });
+      return;
+    }
+
+    const username = String(req.body?.username || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)) {
+      res.status(400).json({ error: 'Username must be 3-32 characters (letters, numbers, _ . -).' });
+      return;
+    }
+    if (!email.includes('@') || email.length < 5) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters.' });
+      return;
+    }
+
+    const duplicate = await dbGet<{ id: number }>('SELECT id FROM users WHERE username = ? OR email = ?', [
+      username,
+      email,
+    ]);
+    if (duplicate) {
+      res.status(409).json({ error: 'Username or email is already taken.' });
+      return;
+    }
+
+    const hash = hashPassword(password);
+    const inserted = await dbRun(
+      'INSERT INTO users (username, email, password_hash, role, is_active) VALUES (?, ?, ?, ?, 1)',
+      [username, email, hash, 'admin']
+    );
+    const created = await dbGet<{
+      id: number;
+      username: string;
+      email: string;
+      role: 'admin';
+      is_active: number;
+      created_at: string;
+    }>('SELECT id, username, email, role, is_active, created_at FROM users WHERE id = ?', [inserted.insertId]);
+
+    if (!created) {
+      res.status(500).json({ error: 'Failed to create administrator account.' });
+      return;
+    }
+
+    const token = createSessionToken(created);
+    res.status(201).json({ token, user: created });
+  });
+
+  app.post('/api/auth/register', async (req, res) => {
+    const username = String(req.body?.username || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)) {
+      res.status(400).json({ error: 'Username must be 3-32 characters (letters, numbers, _ . -).' });
+      return;
+    }
+    if (!email.includes('@') || email.length < 5) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters.' });
+      return;
+    }
+
+    const existing = await dbGet<{ id: number }>('SELECT id FROM users WHERE username = ? OR email = ?', [
+      username,
+      email,
+    ]);
+    if (existing) {
+      res.status(409).json({ error: 'Username or email is already registered.' });
+      return;
+    }
+
+    const hash = hashPassword(password);
+    const inserted = await dbRun(
+      "INSERT INTO users (username, email, password_hash, role, is_active) VALUES (?, ?, ?, 'reader', 1)",
+      [username, email, hash]
+    );
+
+    const created = await dbGet<{
+      id: number;
+      username: string;
+      email: string;
+      role: 'reader';
+      is_active: number;
+      created_at: string;
+    }>('SELECT id, username, email, role, is_active, created_at FROM users WHERE id = ?', [inserted.insertId]);
+
+    if (!created) {
+      res.status(500).json({ error: 'Registration failed.' });
+      return;
+    }
+
+    const token = createSessionToken(created);
+    res.status(201).json({ token, user: created });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    const identifier = String(req.body?.identifier || req.body?.username || '').trim();
+    const password = String(req.body?.password || '');
+
+    if (!identifier || !password) {
+      res.status(400).json({ error: 'Username/email and password are required.' });
+      return;
+    }
+
+    const user = await dbGet<{
+      id: number;
+      username: string;
+      email: string;
+      password_hash: string;
+      role: 'reader' | 'admin';
+      is_active: number;
+      created_at: string;
+    }>('SELECT id, username, email, password_hash, role, is_active, created_at FROM users WHERE username = ? OR email = ?', [
+      identifier,
+      identifier.toLowerCase(),
+    ]);
+
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      res.status(401).json({ error: 'Invalid credentials.' });
+      return;
+    }
+    if (!user.is_active) {
+      res.status(403).json({ error: 'Account is disabled. Contact an administrator.' });
+      return;
+    }
+
+    const safeUser = {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      is_active: user.is_active,
+      created_at: user.created_at,
+    };
+
+    const token = createSessionToken(safeUser);
+    res.json({ token, user: safeUser });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req, res) => {
+    res.json({ user: req.user });
+  });
+
+  // Public Library Catalog API
+  function requireCatalogAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
+    if (!config.publicCatalogOpen && !req.user) {
+      res.status(401).json({ error: 'Please sign in with a Reader or Administrator account to browse the library.' });
+      return;
+    }
+    next();
+  }
+
+  app.get('/api/books', requireCatalogAccess, async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    const genre = String(req.query.genre || '').trim();
+    const author = String(req.query.author || '').trim();
+    const format = String(req.query.format || '').trim().toLowerCase();
+
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (q) {
+      conditions.push('(title LIKE ? OR author LIKE ? OR genre LIKE ?)');
+      const like = `%${q}%`;
+      params.push(like, like, like);
+    }
+    if (genre && genre !== 'all') {
+      conditions.push('genre = ?');
+      params.push(genre);
+    }
+    if (author && author !== 'all') {
+      conditions.push('author = ?');
+      params.push(author);
+    }
+    if (format === 'epub' || format === 'pdf') {
+      conditions.push('format = ?');
+      params.push(format);
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const books = await dbAll<BookRow>(`SELECT * FROM books ${where} ORDER BY added_at DESC, id DESC`, params);
+
+    const progressMap = new Map<number, { location: string; percentage: number }>();
+    if (req.user) {
+      const progRows = await dbAll<{ book_id: number; location: string; percentage: number }>(
+        'SELECT book_id, location, percentage FROM reading_progress WHERE user_id = ?',
+        [req.user.id]
+      );
+      for (const p of progRows) {
+        progressMap.set(p.book_id, { location: p.location, percentage: Number(p.percentage || 0) });
+      }
+    }
+
+    const genresRows = await dbAll<{ genre: string; count: number }>(
+      'SELECT genre, COUNT(*) as count FROM books GROUP BY genre ORDER BY genre ASC'
+    );
+    const authorsRows = await dbAll<{ author: string; count: number }>(
+      'SELECT author, COUNT(*) as count FROM books GROUP BY author ORDER BY author ASC'
+    );
+
+    res.json({
+      books: books.map((b) => serializeBook(b, progressMap.get(b.id))),
+      facets: {
+        genres: genresRows.map((g) => ({ name: g.genre, count: Number(g.count) })),
+        authors: authorsRows.map((a) => ({ name: a.author, count: Number(a.count) })),
+      },
+    });
+  });
+
+  app.get('/api/books/:id', requireCatalogAccess, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const book = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!book) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+    let progress: { location: string; percentage: number } | undefined;
+    if (req.user) {
+      const p = await dbGet<{ location: string; percentage: number }>(
+        'SELECT location, percentage FROM reading_progress WHERE user_id = ? AND book_id = ?',
+        [req.user.id, id]
+      );
+      if (p) progress = { location: p.location, percentage: Number(p.percentage || 0) };
+    }
+    res.json({ book: serializeBook(book, progress) });
+  });
+
+  app.get('/api/books/:id/content', requireCatalogAccess, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const book = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!book || !fs.existsSync(book.file_path) || !isPathInside(config.libraryDir, book.file_path)) {
+      res.status(404).json({ error: 'Book file missing from local storage.' });
+      return;
+    }
+
+    const mimeType = book.format === 'pdf' ? 'application/pdf' : 'application/epub+zip';
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${path.basename(book.filename)}"`);
+    fs.createReadStream(book.file_path).pipe(res);
+  });
+
+  app.post('/api/books/:id/progress', requireAuth, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const location = String(req.body?.location || '').slice(0, 500);
+    const percentage = Math.max(0, Math.min(100, Math.round(Number(req.body?.percentage || 0))));
+
+    const existing = await dbGet<{ id: number }>(
+      'SELECT id FROM reading_progress WHERE user_id = ? AND book_id = ?',
+      [req.user!.id, id]
+    );
+    if (existing) {
+      await dbRun('UPDATE reading_progress SET location = ?, percentage = ? WHERE id = ?', [
+        location,
+        percentage,
+        existing.id,
+      ]);
+    } else {
+      await dbRun('INSERT INTO reading_progress (user_id, book_id, location, percentage) VALUES (?, ?, ?, ?)', [
+        req.user!.id,
+        id,
+        location,
+        percentage,
+      ]);
+    }
+    res.json({ ok: true, location, percentage });
+  });
+
+  // =========================================================================
+  // ADMIN API ROUTES (Strictly protected by VPN CIDR check + Admin role)
+  // =========================================================================
+  const adminRouter = express.Router();
+  adminRouter.use(requireAdminVpn);
+  adminRouter.use(requireAdmin);
+
+  adminRouter.get('/overview', async (req, res) => {
+    const totalBooksRow = await dbGet<{ count: number }>('SELECT COUNT(*) as count FROM books');
+    const epubRow = await dbGet<{ count: number }>("SELECT COUNT(*) as count FROM books WHERE format = 'epub'");
+    const pdfRow = await dbGet<{ count: number }>("SELECT COUNT(*) as count FROM books WHERE format = 'pdf'");
+    const usersRow = await dbGet<{ count: number }>('SELECT COUNT(*) as count FROM users');
+    const scanLogs = await getRecentScanLogs(10);
+    const vpn = await getVpnStatus(req);
+    const intervalSetting = await getSetting('scan_interval_minutes');
+    const scanIntervalMinutes = Number(intervalSetting || config.scanIntervalMinutes);
+
+    let inboxPendingCount = 0;
+    if (fs.existsSync(config.watchDir)) {
+      inboxPendingCount = fs
+        .readdirSync(config.watchDir)
+        .filter((f) => f.toLowerCase().endsWith('.epub') || f.toLowerCase().endsWith('.pdf')).length;
+    }
+
+    res.json({
+      buildVersion: config.buildVersion,
+      stats: {
+        totalBooks: Number(totalBooksRow?.count || 0),
+        epubCount: Number(epubRow?.count || 0),
+        pdfCount: Number(pdfRow?.count || 0),
+        userCount: Number(usersRow?.count || 0),
+        inboxPendingCount,
+      },
+      database: dbStatus,
+      storage: {
+        libraryDir: config.libraryDir,
+        watchDir: config.watchDir,
+        coversDir: config.coversDir,
+        scanIntervalMinutes,
+      },
+      vpn,
+      publicCatalogOpen: config.publicCatalogOpen,
+      scanLogs,
+    });
+  });
+
+  adminRouter.get('/books', async (_req, res) => {
+    const books = await dbAll<BookRow>('SELECT * FROM books ORDER BY id DESC');
+    res.json({ books: books.map((b) => serializeBook(b)) });
+  });
+
+  adminRouter.patch('/books/:id', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const existing = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+
+    const title = String(req.body?.title ?? existing.title).trim() || existing.title;
+    const author = String(req.body?.author ?? existing.author).trim() || 'Unknown Author';
+    const genre = String(req.body?.genre ?? existing.genre).trim() || 'Uncategorized';
+    const publishedYear = String(req.body?.publishedYear ?? existing.published_year).trim();
+    const isbn = String(req.body?.isbn ?? existing.isbn).trim();
+    const description = String(req.body?.description ?? existing.description).trim();
+
+    await dbRun(
+      'UPDATE books SET title = ?, author = ?, genre = ?, published_year = ?, isbn = ?, description = ? WHERE id = ?',
+      [title, author, genre, publishedYear, isbn, description, id]
+    );
+    const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    res.json({ book: updated ? serializeBook(updated) : null });
+  });
+
+  adminRouter.post('/books/:id/enrich', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const existing = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+
+    const { metadata, enriched } = await enrichMetadataOnline({
+      title: existing.title,
+      author: existing.author,
+      genre: existing.genre,
+      description: existing.description,
+      language: existing.language,
+      isbn: existing.isbn,
+      publishedYear: existing.published_year,
+      coverPath: existing.cover_path,
+    });
+
+    await dbRun(
+      `UPDATE books SET author = ?, genre = ?, isbn = ?, published_year = ?, cover_path = ?, metadata_enriched = ? WHERE id = ?`,
+      [
+        metadata.author,
+        metadata.genre,
+        metadata.isbn,
+        metadata.publishedYear,
+        metadata.coverPath || existing.cover_path,
+        enriched ? 1 : existing.metadata_enriched,
+        id,
+      ]
+    );
+
+    const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    res.json({ enriched, book: updated ? serializeBook(updated) : null });
+  });
+
+  adminRouter.delete('/books/:id', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const existing = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+
+    if (fs.existsSync(existing.file_path) && isPathInside(config.libraryDir, existing.file_path)) {
+      fs.unlinkSync(existing.file_path);
+    }
+    await dbRun('DELETE FROM books WHERE id = ?', [id]);
+    res.json({ ok: true });
+  });
+
+  adminRouter.post('/upload', upload.single('file'), async (req, res) => {
+    if (!req.file) {
+      res.status(400).json({ error: 'No file uploaded.' });
+      return;
+    }
+
+    const original = req.file.originalname || 'upload.epub';
+    const ext = path.extname(original).toLowerCase();
+    if (ext !== '.epub' && ext !== '.pdf') {
+      res.status(400).json({ error: 'Only .epub and .pdf files are supported.' });
+      return;
+    }
+
+    const target = req.body?.target === 'inbox' ? 'inbox' : 'catalogue';
+    const baseName = path.basename(original, ext);
+    const filename = sanitizeFilename(baseName, ext);
+
+    if (target === 'inbox') {
+      const inboxDest = path.resolve(config.watchDir, filename);
+      if (!isPathInside(config.watchDir, inboxDest)) {
+        res.status(400).json({ error: 'Invalid target path' });
+        return;
+      }
+      fs.writeFileSync(inboxDest, req.file.buffer);
+      res.status(201).json({
+        target: 'inbox',
+        filename,
+        message: 'Uploaded to watch inbox. Run a directory scan or wait for the scheduled scanner.',
+      });
+      return;
+    }
+
+    const catDest = path.resolve(config.libraryDir, filename);
+    if (!isPathInside(config.libraryDir, catDest)) {
+      res.status(400).json({ error: 'Invalid target path' });
+      return;
+    }
+    fs.writeFileSync(catDest, req.file.buffer);
+
+    const format = ext === '.pdf' ? 'pdf' : 'epub';
+    const localMeta =
+      format === 'pdf' ? await extractLocalPdfMetadata(catDest) : await extractLocalEpubMetadata(catDest);
+    const { metadata, enriched } = await enrichMetadataOnline(localMeta);
+
+    const inserted = await dbRun(
+      `INSERT INTO books (
+        title, author, genre, description, language, isbn, published_year,
+        format, filename, file_path, file_size, cover_path, source, metadata_enriched
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        metadata.title,
+        metadata.author,
+        metadata.genre,
+        metadata.description,
+        metadata.language,
+        metadata.isbn,
+        metadata.publishedYear,
+        format,
+        filename,
+        catDest,
+        req.file.size,
+        metadata.coverPath,
+        'upload',
+        enriched ? 1 : 0,
+      ]
+    );
+
+    const created = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [inserted.insertId]);
+    res.status(201).json({
+      target: 'catalogue',
+      book: created ? serializeBook(created) : null,
+    });
+  });
+
+  // Drop a valid sample EPUB into the inbox folder for immediate scanner testing
+  adminRouter.post('/inbox/drop-sample', async (_req, res) => {
+    const JSZip = (await import('jszip')).default;
+    const zip = new JSZip();
+    zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+    zip.file(
+      'META-INF/container.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`
+    );
+    zip.file(
+      'OEBPS/content.opf',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="BookId">folio-sample-meditations</dc:identifier>
+    <dc:title>Meditations</dc:title>
+    <dc:creator>Marcus Aurelius</dc:creator>
+    <dc:language>en</dc:language>
+    <dc:subject>Philosophy</dc:subject>
+    <dc:date>180</dc:date>
+    <dc:description>Private philosophical reflections on Stoic discipline, duty, and serenity by Roman Emperor Marcus Aurelius.</dc:description>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="chap1" href="chap1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="chap1"/></spine>
+</package>`
+    );
+    zip.file(
+      'OEBPS/nav.xhtml',
+      `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="chap1.xhtml">Book I — Debts and Lessons</a></li></ol></nav></body></html>`
+    );
+    zip.file(
+      'OEBPS/chap1.xhtml',
+      `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Book I — Debts and Lessons</h1><p>From my grandfather Verus I learned good morals and the government of my temper.</p><p>From the reputation and remembrance of my father, modesty and a manly character.</p></body></html>`
+    );
+
+    const filename = sanitizeFilename('marcus-aurelius-meditations', '.epub');
+    const inboxDest = path.resolve(config.watchDir, filename);
+    if (!isPathInside(config.watchDir, inboxDest)) {
+      res.status(500).json({ error: 'Invalid watch path' });
+      return;
+    }
+    const buf = await zip.generateAsync({ type: 'nodebuffer' });
+    fs.writeFileSync(inboxDest, buf);
+    res.status(201).json({
+      filename,
+      message: 'Placed Meditations (Marcus Aurelius) into watch inbox.',
+    });
+  });
+
+  adminRouter.post('/scan', async (_req, res) => {
+    const result = await scanInboxDirectory();
+    const scanLogs = await getRecentScanLogs(10);
+    res.json({ result, scanLogs });
+  });
+
+  adminRouter.get('/internet/search', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (!q) {
+      res.json({ results: [] });
+      return;
+    }
+    const results = await searchFreeInternetBooks(q);
+    res.json({ results });
+  });
+
+  adminRouter.post('/internet/download', async (req, res) => {
+    const downloadUrl = String(req.body?.downloadUrl || '').trim();
+    const title = String(req.body?.title || '').trim();
+    if (!downloadUrl || !title) {
+      res.status(400).json({ error: 'Title and download URL are required.' });
+      return;
+    }
+
+    try {
+      const saved = await downloadFreeBookToCatalogue({
+        downloadUrl,
+        title,
+        author: req.body?.author,
+        genre: req.body?.genre,
+        format: req.body?.format,
+        coverUrl: req.body?.coverUrl,
+        source: req.body?.source,
+        externalId: req.body?.externalId,
+        publishedYear: req.body?.publishedYear,
+        language: req.body?.language,
+      });
+      res.status(201).json({ book: saved });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Download failed';
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  // User Management (Readers & Administrators)
+  adminRouter.get('/users', async (_req, res) => {
+    const users = await dbAll<{
+      id: number;
+      username: string;
+      email: string;
+      role: 'reader' | 'admin';
+      is_active: number;
+      created_at: string;
+    }>('SELECT id, username, email, role, is_active, created_at FROM users ORDER BY id ASC');
+    res.json({ users });
+  });
+
+  adminRouter.post('/users', async (req, res) => {
+    const username = String(req.body?.username || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const role = req.body?.role === 'admin' ? 'admin' : 'reader';
+
+    if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)) {
+      res.status(400).json({ error: 'Username must be 3-32 characters (letters, numbers, _ . -).' });
+      return;
+    }
+    if (!email.includes('@')) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters.' });
+      return;
+    }
+
+    const existing = await dbGet<{ id: number }>('SELECT id FROM users WHERE username = ? OR email = ?', [
+      username,
+      email,
+    ]);
+    if (existing) {
+      res.status(409).json({ error: 'Username or email already exists.' });
+      return;
+    }
+
+    const hash = hashPassword(password);
+    const inserted = await dbRun(
+      'INSERT INTO users (username, email, password_hash, role, is_active) VALUES (?, ?, ?, ?, 1)',
+      [username, email, hash, role]
+    );
+    const created = await dbGet(
+      'SELECT id, username, email, role, is_active, created_at FROM users WHERE id = ?',
+      [inserted.insertId]
+    );
+    res.status(201).json({ user: created });
+  });
+
+  adminRouter.patch('/users/:id', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID' });
+      return;
+    }
+    const target = await dbGet<{ id: number; role: 'reader' | 'admin'; is_active: number }>(
+      'SELECT id, role, is_active FROM users WHERE id = ?',
+      [id]
+    );
+    if (!target) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const nextRole = req.body?.role === 'admin' || req.body?.role === 'reader' ? req.body.role : target.role;
+    const nextActive = typeof req.body?.is_active === 'boolean' ? (req.body.is_active ? 1 : 0) : target.is_active;
+
+    if (id === req.user!.id && (nextRole !== 'admin' || nextActive === 0)) {
+      res.status(400).json({ error: 'You cannot demote or deactivate your own active administrator session.' });
+      return;
+    }
+
+    await dbRun('UPDATE users SET role = ?, is_active = ? WHERE id = ?', [nextRole, nextActive, id]);
+    const updated = await dbGet(
+      'SELECT id, username, email, role, is_active, created_at FROM users WHERE id = ?',
+      [id]
+    );
+    res.json({ user: updated });
+  });
+
+  adminRouter.delete('/users/:id', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID' });
+      return;
+    }
+    if (id === req.user!.id) {
+      res.status(400).json({ error: 'You cannot delete your own administrator account.' });
+      return;
+    }
+    await dbRun('DELETE FROM users WHERE id = ?', [id]);
+    res.json({ ok: true });
+  });
+
+  adminRouter.post('/settings', async (req, res) => {
+    if (req.body?.scanIntervalMinutes !== undefined) {
+      const minutes = Math.max(1, Math.min(1440, Number(req.body.scanIntervalMinutes) || 5));
+      await setSetting('scan_interval_minutes', String(minutes));
+      scheduleScanner(minutes);
+    }
+    if (typeof req.body?.adminVpnStrict === 'boolean') {
+      await setSetting('admin_vpn_strict', req.body.adminVpnStrict ? 'true' : 'false');
+    }
+    if (typeof req.body?.adminVpnCidrs === 'string') {
+      const cleaned = req.body.adminVpnCidrs
+        .split(',')
+        .map((s: string) => s.trim())
+        .filter(Boolean)
+        .join(',');
+      if (cleaned) {
+        await setSetting('admin_vpn_cidrs', cleaned);
+      }
+    }
+    if (typeof req.body?.publicCatalogOpen === 'boolean') {
+      config.publicCatalogOpen = req.body.publicCatalogOpen;
+      await setSetting('public_catalog_open', req.body.publicCatalogOpen ? 'true' : 'false');
+    }
+
+    const vpn = await getVpnStatus(req);
+    const interval = Number((await getSetting('scan_interval_minutes')) || config.scanIntervalMinutes);
+    res.json({
+      ok: true,
+      vpn,
+      scanIntervalMinutes: interval,
+      publicCatalogOpen: config.publicCatalogOpen,
+    });
+  });
+
+  app.use('/api/admin', adminRouter);
+
+  // Vite / Static Frontend Hosting
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(config.rootDir, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.resolve(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(config.port, '0.0.0.0', () => {
+    console.log(`Folio Book Server v${config.buildVersion} listening on http://0.0.0.0:${config.port}`);
+    console.log(`Database driver: ${dbStatus.activeClient}${dbStatus.fallbackReason ? ` (${dbStatus.fallbackReason})` : ''}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Fatal startup error:', err);
+  process.exit(1);
+});

@@ -1,0 +1,75 @@
+import crypto from 'crypto';
+import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+
+dotenv.config();
+
+const rootDir = process.cwd();
+
+function readPackageVersion(): string {
+  try {
+    const pkgPath = path.resolve(rootDir, 'package.json');
+    const raw = fs.readFileSync(pkgPath, 'utf-8');
+    const parsed = JSON.parse(raw) as { version?: string };
+    if (parsed.version && /^\d+\.\d+\.\d+$/.test(parsed.version)) {
+      return parsed.version;
+    }
+  } catch {
+    // Fallback below
+  }
+  return '1.2.0';
+}
+
+function resolveProjectPath(envValue: string | undefined, fallbackRelative: string): string {
+  const target = envValue && envValue.trim().length > 0 ? envValue.trim() : fallbackRelative;
+  return path.isAbsolute(target) ? path.normalize(target) : path.resolve(rootDir, target);
+}
+
+const defaultCidrs = '127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10';
+
+export const config = {
+  rootDir,
+  port: Number(process.env.PORT || 3000),
+  buildVersion:
+    process.env.BUILD_VERSION && /^\d+\.\d+\.\d+$/.test(process.env.BUILD_VERSION.trim())
+      ? process.env.BUILD_VERSION.trim()
+      : readPackageVersion(),
+  dbClient: (process.env.DB_CLIENT || 'mysql').toLowerCase() === 'sqlite' ? 'sqlite' : 'mysql',
+  mysql: {
+    host: process.env.DB_HOST || '127.0.0.1',
+    port: Number(process.env.DB_PORT || 3306),
+    user: process.env.DB_USER || 'folio',
+    password: process.env.DB_PASSWORD || '',
+    database: process.env.DB_NAME || 'folio_library',
+  },
+  sqlitePath: resolveProjectPath(process.env.SQLITE_PATH, './data/library.db'),
+  libraryDir: resolveProjectPath(process.env.LIBRARY_DIR, './library/catalogue'),
+  watchDir: resolveProjectPath(process.env.WATCH_DIR, './library/inbox'),
+  coversDir: resolveProjectPath(process.env.COVERS_DIR, './library/covers'),
+  scanIntervalMinutes: Math.max(1, Number(process.env.SCAN_INTERVAL_MINUTES || 5)),
+  adminVpnStrict: process.env.ADMIN_VPN_STRICT === 'true',
+  adminVpnCidrs: (process.env.ADMIN_VPN_CIDRS || defaultCidrs)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  trustProxy: process.env.TRUST_PROXY !== 'false',
+  publicCatalogOpen: process.env.PUBLIC_CATALOG_OPEN !== 'false',
+  sessionSecret:
+    process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
+      ? process.env.SESSION_SECRET.trim()
+      : crypto.randomBytes(32).toString('hex'),
+};
+
+export function ensureDirectories(): void {
+  fs.mkdirSync(path.dirname(config.sqlitePath), { recursive: true });
+  fs.mkdirSync(config.libraryDir, { recursive: true });
+  fs.mkdirSync(config.watchDir, { recursive: true });
+  fs.mkdirSync(config.coversDir, { recursive: true });
+}
+
+export function isPathInside(baseDir: string, targetPath: string): boolean {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  return resolvedTarget.startsWith(resolvedBase + path.sep);
+}

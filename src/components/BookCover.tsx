@@ -1,0 +1,47 @@
+import { BookOpen } from 'lucide-react';
+import { useState } from 'react';
+
+interface BookCoverProps {
+  title: string;
+  author: string;
+  format: 'epub' | 'pdf';
+  coverPath?: string;
+  className?: string;
+}
+
+export function BookCover({ title, author, format, coverPath, className = '' }: BookCoverProps) {
+  const [failed, setFailed] = useState(false);
+
+  if (coverPath && !failed) {
+    return (
+      <div className={`relative overflow-hidden bg-stone-100 dark:bg-stone-800 ${className}`}>
+        <img
+          src={coverPath}
+          alt={`Cover art for ${title} by ${author}`}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`relative overflow-hidden bg-gradient-to-br from-[#EFEAE0] via-[#E6DFD1] to-[#D7CEBC] dark:from-[#262320] dark:via-[#1F1C19] dark:to-[#171513] p-5 flex flex-col justify-between border border-stone-200 dark:border-stone-800 ${className}`}
+    >
+      <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-widest text-stone-500 dark:text-stone-400">
+        <span>{format}</span>
+        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+      </div>
+      <div className="my-auto py-4">
+        <p className="font-serif text-lg leading-snug font-medium text-[#1C1917] dark:text-[#F5F2EB] line-clamp-4">
+          {title}
+        </p>
+      </div>
+      <div className="pt-3 border-t border-stone-300/70 dark:border-stone-700/70 text-xs text-stone-600 dark:text-stone-300 truncate">
+        {author}
+      </div>
+    </div>
+  );
+}
