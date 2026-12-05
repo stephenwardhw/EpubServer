@@ -24,7 +24,12 @@ import {
 import { dbAll, dbGet, dbRun, dbStatus, getSetting, initDatabase, setSetting } from './src/server/db.ts';
 import { downloadFreeBookToCatalogue, sanitizeFilename, searchFreeInternetBooks } from './src/server/internetBooks.ts';
 import { logError, logInfo } from './src/server/logger.ts';
-import { enrichMetadataOnline, extractLocalEpubMetadata, extractLocalPdfMetadata } from './src/server/metadata.ts';
+import {
+  enrichMetadataOnline,
+  extractLocalEpubMetadata,
+  extractLocalPdfMetadata,
+  lookupSeriesOnline,
+} from './src/server/metadata.ts';
 import { createOpdsRouter } from './src/server/opds.ts';
 import {
   collectBookFiles,
@@ -44,6 +49,8 @@ interface BookRow {
   title: string;
   author: string;
   genre: string;
+  series: string;
+  series_index: number | null;
   description: string;
   language: string;
   isbn: string;
@@ -71,6 +78,11 @@ function serializeBook(b: BookRow, progress?: { location: string; percentage: nu
     title: b.title,
     author: b.author,
     genre: b.genre,
+    series: b.series || '',
+    seriesIndex:
+      b.series_index !== null && b.series_index !== undefined && Number.isFinite(Number(b.series_index))
+        ? Number(b.series_index)
+        : null,
     description: b.description,
     language: b.language,
     isbn: b.isbn,
@@ -317,15 +329,16 @@ async function startServer() {
     const q = String(req.query.q || '').trim();
     const genre = String(req.query.genre || '').trim();
     const author = String(req.query.author || '').trim();
+    const series = String(req.query.series || '').trim();
     const format = String(req.query.format || '').trim().toLowerCase();
 
     const conditions: string[] = [];
     const params: Array<string | number> = [];
 
     if (q) {
-      conditions.push('(title LIKE ? OR author LIKE ? OR genre LIKE ?)');
+      conditions.push('(title LIKE ? OR author LIKE ? OR genre LIKE ? OR series LIKE ?)');
       const like = `%${q}%`;
-      params.push(like, like, like);
+      params.push(like, like, like, like);
     }
     if (genre && genre !== 'all') {
       conditions.push('genre = ?');
@@ -335,13 +348,21 @@ async function startServer() {
       conditions.push('author = ?');
       params.push(author);
     }
+    if (series && series !== 'all') {
+      conditions.push('series = ?');
+      params.push(series);
+    }
     if (format === 'epub' || format === 'pdf') {
       conditions.push('format = ?');
       params.push(format);
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const books = await dbAll<BookRow>(`SELECT * FROM books ${where} ORDER BY added_at DESC, id DESC`, params);
+    const orderBy =
+      series && series !== 'all'
+        ? 'ORDER BY CASE WHEN series_index IS NULL THEN 1 ELSE 0 END ASC, series_index ASC, published_year ASC, title ASC'
+        : 'ORDER BY added_at DESC, id DESC';
+    const books = await dbAll<BookRow>(`SELECT * FROM books ${where} ${orderBy}`, params);
 
     const progressMap = new Map<number, { location: string; percentage: number }>();
     if (req.user) {
@@ -360,12 +381,16 @@ async function startServer() {
     const authorsRows = await dbAll<{ author: string; count: number }>(
       'SELECT author, COUNT(*) as count FROM books GROUP BY author ORDER BY author ASC'
     );
+    const seriesRows = await dbAll<{ series: string; count: number }>(
+      "SELECT series, COUNT(*) as count FROM books WHERE series <> '' GROUP BY series ORDER BY series ASC"
+    );
 
     res.json({
       books: books.map((b) => serializeBook(b, progressMap.get(b.id))),
       facets: {
         genres: genresRows.map((g) => ({ name: g.genre, count: Number(g.count) })),
         authors: authorsRows.map((a) => ({ name: a.author, count: Number(a.count) })),
+        series: seriesRows.map((s) => ({ name: s.series, count: Number(s.count) })),
       },
     });
   });
@@ -517,13 +542,29 @@ async function startServer() {
     const title = String(req.body?.title ?? existing.title).trim() || existing.title;
     const author = String(req.body?.author ?? existing.author).trim() || 'Unknown Author';
     const genre = String(req.body?.genre ?? existing.genre).trim() || 'Uncategorized';
+    const series =
+      req.body?.series !== undefined ? String(req.body.series || '').trim().slice(0, 200) : existing.series || '';
+
+    let seriesIndex: number | null = existing.series_index ?? null;
+    if (req.body?.seriesIndex !== undefined) {
+      if (req.body.seriesIndex === null || req.body.seriesIndex === '') {
+        seriesIndex = null;
+      } else {
+        const parsed = Number(req.body.seriesIndex);
+        seriesIndex = Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+      }
+    }
+    if (!series) {
+      seriesIndex = null;
+    }
+
     const publishedYear = String(req.body?.publishedYear ?? existing.published_year).trim();
     const isbn = String(req.body?.isbn ?? existing.isbn).trim();
     const description = String(req.body?.description ?? existing.description).trim();
 
     await dbRun(
-      'UPDATE books SET title = ?, author = ?, genre = ?, published_year = ?, isbn = ?, description = ? WHERE id = ?',
-      [title, author, genre, publishedYear, isbn, description, id]
+      'UPDATE books SET title = ?, author = ?, genre = ?, series = ?, series_index = ?, published_year = ?, isbn = ?, description = ? WHERE id = ?',
+      [title, author, genre, series, seriesIndex, publishedYear, isbn, description, id]
     );
     const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
     res.json({ book: updated ? serializeBook(updated) : null });
@@ -545,6 +586,8 @@ async function startServer() {
       title: existing.title,
       author: existing.author,
       genre: existing.genre,
+      series: existing.series || '',
+      seriesIndex: existing.series_index ?? null,
       description: existing.description,
       language: existing.language,
       isbn: existing.isbn,
@@ -553,10 +596,12 @@ async function startServer() {
     });
 
     await dbRun(
-      `UPDATE books SET author = ?, genre = ?, isbn = ?, published_year = ?, cover_path = ?, metadata_enriched = ? WHERE id = ?`,
+      `UPDATE books SET author = ?, genre = ?, series = ?, series_index = ?, isbn = ?, published_year = ?, cover_path = ?, metadata_enriched = ? WHERE id = ?`,
       [
         metadata.author,
         metadata.genre,
+        metadata.series || existing.series || '',
+        metadata.seriesIndex ?? existing.series_index ?? null,
         metadata.isbn,
         metadata.publishedYear,
         metadata.coverPath || existing.cover_path,
@@ -567,6 +612,65 @@ async function startServer() {
 
     const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
     res.json({ enriched, book: updated ? serializeBook(updated) : null });
+  });
+
+  adminRouter.post('/books/enrich-series', async (_req, res) => {
+    const candidates = await dbAll<BookRow>(
+      "SELECT * FROM books WHERE series = '' OR series_index IS NULL ORDER BY id ASC"
+    );
+    let updatedCount = 0;
+    const matchedBooks: Array<{ id: number; title: string; series: string; seriesIndex: number | null }> = [];
+
+    logInfo('series', `Starting automatic internet series detection across ${candidates.length} book(s)...`);
+    for (let i = 0; i < candidates.length; i++) {
+      const book = candidates[i];
+      const found = await lookupSeriesOnline({ title: book.title, author: book.author });
+      const nextSeries = book.series || found.series;
+      const nextIndex =
+        book.series_index !== null && book.series_index !== undefined
+          ? Number(book.series_index)
+          : !book.series || !found.series || book.series.toLowerCase() === found.series.toLowerCase()
+            ? found.seriesIndex
+            : null;
+
+      if ((nextSeries && nextSeries !== book.series) || (nextIndex !== null && nextIndex !== book.series_index)) {
+        await dbRun('UPDATE books SET series = ?, series_index = ? WHERE id = ?', [
+          nextSeries,
+          nextIndex,
+          book.id,
+        ]);
+        updatedCount++;
+        matchedBooks.push({ id: book.id, title: book.title, series: nextSeries, seriesIndex: nextIndex });
+      }
+      if (i < candidates.length - 1) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+
+    logInfo('series', `Series auto-detection finished: checked=${candidates.length}, updated=${updatedCount}.`);
+    res.json({
+      checked: candidates.length,
+      updated: updatedCount,
+      matchedBooks,
+    });
+  });
+
+  adminRouter.post('/series/reorder', async (req, res) => {
+    const series = String(req.body?.series || '').trim().slice(0, 200);
+    const rawIds: unknown[] = Array.isArray(req.body?.orderedBookIds) ? req.body.orderedBookIds : [];
+    const orderedIds = rawIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0);
+
+    if (!series || orderedIds.length === 0) {
+      res.status(400).json({ error: 'Series name and orderedBookIds array are required.' });
+      return;
+    }
+
+    for (let i = 0; i < orderedIds.length; i++) {
+      await dbRun('UPDATE books SET series = ?, series_index = ? WHERE id = ?', [series, i + 1, orderedIds[i]]);
+    }
+
+    logInfo('series', `Saved reading order for series "${series}" (${orderedIds.length} volume(s)).`);
+    res.json({ ok: true, series, count: orderedIds.length });
   });
 
   adminRouter.delete('/books/:id', async (req, res) => {
@@ -645,13 +749,15 @@ async function startServer() {
 
     const inserted = await dbRun(
       `INSERT INTO books (
-        title, author, genre, description, language, isbn, published_year,
+        title, author, genre, series, series_index, description, language, isbn, published_year,
         format, filename, file_path, file_size, cover_path, source, metadata_enriched
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         metadata.title,
         metadata.author,
         metadata.genre,
+        metadata.series || '',
+        metadata.seriesIndex ?? null,
         metadata.description,
         metadata.language,
         metadata.isbn,

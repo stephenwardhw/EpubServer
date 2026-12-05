@@ -207,6 +207,8 @@ async function createSchema(): Promise<void> {
         title VARCHAR(255) NOT NULL,
         author VARCHAR(255) NOT NULL DEFAULT 'Unknown Author',
         genre VARCHAR(128) NOT NULL DEFAULT 'Uncategorized',
+        series VARCHAR(255) NOT NULL DEFAULT '',
+        series_index DOUBLE NULL DEFAULT NULL,
         description TEXT,
         language VARCHAR(32) NOT NULL DEFAULT 'en',
         isbn VARCHAR(64) DEFAULT '',
@@ -274,6 +276,8 @@ async function createSchema(): Promise<void> {
         title TEXT NOT NULL,
         author TEXT NOT NULL DEFAULT 'Unknown Author',
         genre TEXT NOT NULL DEFAULT 'Uncategorized',
+        series TEXT NOT NULL DEFAULT '',
+        series_index REAL DEFAULT NULL,
         description TEXT DEFAULT '',
         language TEXT NOT NULL DEFAULT 'en',
         isbn TEXT DEFAULT '',
@@ -318,6 +322,33 @@ async function createSchema(): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
     `);
+  }
+
+  await ensureBooksSeriesColumns();
+}
+
+async function ensureBooksSeriesColumns(): Promise<void> {
+  if (dbStatus.activeClient === 'mysql' && mysqlPool) {
+    const [cols] = await mysqlPool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'books'`,
+      [config.mysql.database]
+    );
+    const names = new Set((cols as Array<{ COLUMN_NAME: string }>).map((c) => c.COLUMN_NAME.toLowerCase()));
+    if (!names.has('series')) {
+      await mysqlPool.query(`ALTER TABLE books ADD COLUMN series VARCHAR(255) NOT NULL DEFAULT '' AFTER genre`);
+    }
+    if (!names.has('series_index')) {
+      await mysqlPool.query(`ALTER TABLE books ADD COLUMN series_index DOUBLE NULL DEFAULT NULL AFTER series`);
+    }
+  } else if (sqliteDb) {
+    const cols = sqliteDb.prepare(`PRAGMA table_info(books)`).all() as Array<{ name: string }>;
+    const names = new Set(cols.map((c) => c.name.toLowerCase()));
+    if (!names.has('series')) {
+      sqliteDb.exec(`ALTER TABLE books ADD COLUMN series TEXT NOT NULL DEFAULT ''`);
+    }
+    if (!names.has('series_index')) {
+      sqliteDb.exec(`ALTER TABLE books ADD COLUMN series_index REAL DEFAULT NULL`);
+    }
   }
 }
 

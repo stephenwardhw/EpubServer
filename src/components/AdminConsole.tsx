@@ -1,5 +1,7 @@
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   BookOpen,
   Check,
   Database,
@@ -7,6 +9,7 @@ import {
   FolderSync,
   Globe,
   HardDrive,
+  ListOrdered,
   Lock,
   Pencil,
   Play,
@@ -29,10 +32,12 @@ import {
   downloadInternetBook,
   dropSampleIntoInbox,
   enrichAdminBook,
+  enrichCatalogueSeries,
   fetchAdminBooks,
   fetchAdminOverview,
   fetchAdminUsers,
   fetchWatcherStatus,
+  reorderSeriesBooks,
   runInboxScan,
   saveAdminSettings,
   searchInternetBooks,
@@ -53,7 +58,7 @@ interface AdminConsoleProps {
   onCatalogChanged: () => void;
 }
 
-type AdminSection = 'overview' | 'catalogue' | 'internet' | 'scanner' | 'users' | 'security';
+type AdminSection = 'overview' | 'catalogue' | 'series' | 'internet' | 'scanner' | 'users' | 'security';
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
@@ -90,12 +95,22 @@ export function AdminConsole({
     title: '',
     author: '',
     genre: '',
+    series: '',
+    seriesIndex: '',
     publishedYear: '',
     isbn: '',
     description: '',
   });
   const [uploading, setUploading] = useState(false);
   const [enrichingId, setEnrichingId] = useState<number | null>(null);
+
+  // Series management
+  const [detectingSeries, setDetectingSeries] = useState(false);
+  const [reorderingSeries, setReorderingSeries] = useState<string | null>(null);
+  const [assignBookId, setAssignBookId] = useState<string>('');
+  const [assignSeriesName, setAssignSeriesName] = useState('');
+  const [assignSeriesOrder, setAssignSeriesOrder] = useState('');
+  const [assigningSeries, setAssigningSeries] = useState(false);
 
   // Internet search
   const [netQuery, setNetQuery] = useState('');
@@ -284,8 +299,24 @@ export function AdminConsole({
   const handleSaveBookEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingBook) return;
+    setError('');
     try {
-      await updateAdminBook(editingBook.id, editForm);
+      const parsedOrder =
+        editForm.seriesIndex.trim() === '' ? null : Number(editForm.seriesIndex.trim());
+      if (parsedOrder !== null && !Number.isFinite(parsedOrder)) {
+        setError('Series order must be a valid number.');
+        return;
+      }
+      await updateAdminBook(editingBook.id, {
+        title: editForm.title,
+        author: editForm.author,
+        genre: editForm.genre,
+        series: editForm.series.trim(),
+        seriesIndex: parsedOrder,
+        publishedYear: editForm.publishedYear,
+        isbn: editForm.isbn,
+        description: editForm.description,
+      });
       setEditingBook(null);
       showNotice('Updated book metadata.');
       await loadAdminData();
@@ -311,6 +342,100 @@ export function AdminConsole({
       setError(err instanceof Error ? err.message : 'Enrichment failed');
     } finally {
       setEnrichingId(null);
+    }
+  };
+
+  const handleDetectCatalogueSeries = async () => {
+    setDetectingSeries(true);
+    setError('');
+    try {
+      const res = await enrichCatalogueSeries();
+      if (res.checked === 0) {
+        showNotice('All volumes already have series and reading order metadata.');
+      } else if (res.updated > 0) {
+        showNotice(`Detected series metadata online for ${res.updated} of ${res.checked} checked volume(s).`);
+      } else {
+        showNotice(`Checked ${res.checked} volume(s) online; no new series matches found.`);
+      }
+      await loadAdminData();
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Automatic series lookup failed');
+    } finally {
+      setDetectingSeries(false);
+    }
+  };
+
+  const handleAssignToSeries = async (e: FormEvent) => {
+    e.preventDefault();
+    const bookIdNum = Number(assignBookId);
+    const trimmedSeries = assignSeriesName.trim();
+    if (!bookIdNum || !trimmedSeries) {
+      setError('Select a volume and enter a series name.');
+      return;
+    }
+    const parsedOrder =
+      assignSeriesOrder.trim() === '' ? null : Number(assignSeriesOrder.trim());
+    if (parsedOrder !== null && !Number.isFinite(parsedOrder)) {
+      setError('Reading order must be a valid number.');
+      return;
+    }
+    setAssigningSeries(true);
+    setError('');
+    try {
+      await updateAdminBook(bookIdNum, {
+        series: trimmedSeries,
+        seriesIndex: parsedOrder,
+      });
+      setAssignBookId('');
+      setAssignSeriesOrder('');
+      showNotice(`Assigned book to "${trimmedSeries}".`);
+      await loadAdminData();
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to assign book to series');
+    } finally {
+      setAssigningSeries(false);
+    }
+  };
+
+  const handleMoveSeriesBook = async (
+    seriesName: string,
+    seriesBooks: Book[],
+    index: number,
+    delta: -1 | 1
+  ) => {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= seriesBooks.length) return;
+    const nextOrder = [...seriesBooks];
+    const [moved] = nextOrder.splice(index, 1);
+    nextOrder.splice(targetIdx, 0, moved);
+    setReorderingSeries(seriesName);
+    setError('');
+    try {
+      await reorderSeriesBooks(
+        seriesName,
+        nextOrder.map((b) => b.id)
+      );
+      showNotice(`Updated reading order for "${seriesName}".`);
+      await loadAdminData();
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to reorder series');
+    } finally {
+      setReorderingSeries(null);
+    }
+  };
+
+  const handleRemoveFromSeries = async (book: Book) => {
+    setError('');
+    try {
+      await updateAdminBook(book.id, { series: '', seriesIndex: null });
+      showNotice(`Removed "${book.title}" from "${book.series}".`);
+      await loadAdminData();
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove volume from series');
     }
   };
 
@@ -424,6 +549,7 @@ export function AdminConsole({
   const navItems: Array<{ id: AdminSection; label: string; icon: typeof HardDrive }> = [
     { id: 'overview', label: 'Overview', icon: HardDrive },
     { id: 'catalogue', label: 'Catalogue', icon: BookOpen },
+    { id: 'series', label: 'Series & Order', icon: ListOrdered },
     { id: 'internet', label: 'Acquire Free Books', icon: Globe },
     { id: 'scanner', label: 'Watch Folder', icon: FolderSync },
     { id: 'users', label: 'Users & Roles', icon: Users },
@@ -431,6 +557,30 @@ export function AdminConsole({
   ];
 
   const activeNavLabel = navItems.find((n) => n.id === section)?.label || 'Overview';
+
+  const seriesMap = new Map<string, Book[]>();
+  for (const b of books) {
+    const name = b.series?.trim();
+    if (!name) continue;
+    const list = seriesMap.get(name) || [];
+    list.push(b);
+    seriesMap.set(name, list);
+  }
+  const groupedSeries = Array.from(seriesMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, list]) => ({
+      name,
+      books: [...list].sort((a, b) => {
+        const ao = a.seriesIndex ?? Number.MAX_SAFE_INTEGER;
+        const bo = b.seriesIndex ?? Number.MAX_SAFE_INTEGER;
+        if (ao !== bo) return ao - bo;
+        return a.title.localeCompare(b.title);
+      }),
+    }));
+  const existingSeriesNames = groupedSeries.map((s) => s.name);
+  const unassignedBooks = books
+    .filter((b) => !b.series?.trim())
+    .sort((a, b) => a.title.localeCompare(b.title));
 
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row bg-[#F7F5F0] dark:bg-[#121110]">
@@ -610,21 +760,32 @@ export function AdminConsole({
                   Files are stored in the local catalogue tree and automatically enriched online when possible.
                 </p>
               </div>
-              <label className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center gap-2 cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                {uploading ? 'Uploading...' : 'Select EPUB / PDF'}
-                <input
-                  type="file"
-                  accept=".epub,.pdf"
-                  className="hidden"
-                  disabled={uploading}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleUpload(f, 'catalogue');
-                    e.currentTarget.value = '';
-                  }}
-                />
-              </label>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={detectingSeries || books.length === 0}
+                  onClick={handleDetectCatalogueSeries}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {detectingSeries ? 'Detecting Series...' : 'Auto-Detect Series Online'}
+                </button>
+                <label className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center gap-2 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploading ? 'Uploading...' : 'Select EPUB / PDF'}
+                  <input
+                    type="file"
+                    accept=".epub,.pdf"
+                    className="hidden"
+                    disabled={uploading}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleUpload(f, 'catalogue');
+                      e.currentTarget.value = '';
+                    }}
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden">
@@ -634,6 +795,7 @@ export function AdminConsole({
                     <tr>
                       <th className="py-3 px-4 font-medium">Title</th>
                       <th className="py-3 px-4 font-medium">Author</th>
+                      <th className="py-3 px-4 font-medium">Series</th>
                       <th className="py-3 px-4 font-medium">Genre</th>
                       <th className="py-3 px-4 font-medium">Format</th>
                       <th className="py-3 px-4 font-medium text-right">Size</th>
@@ -647,6 +809,18 @@ export function AdminConsole({
                           {book.title}
                         </td>
                         <td className="py-3 px-4 text-stone-600 dark:text-stone-300">{book.author}</td>
+                        <td className="py-3 px-4 text-stone-600 dark:text-stone-300 max-w-[12rem] truncate">
+                          {book.series ? (
+                            <span>
+                              {book.series}
+                              {book.seriesIndex !== null ? (
+                                <span className="font-mono tabular-nums text-stone-400"> #{book.seriesIndex}</span>
+                              ) : null}
+                            </span>
+                          ) : (
+                            <span className="text-stone-400">—</span>
+                          )}
+                        </td>
                         <td className="py-3 px-4 text-stone-600 dark:text-stone-300">{book.genre}</td>
                         <td className="py-3 px-4 font-mono uppercase">{book.format}</td>
                         <td className="py-3 px-4 font-mono tabular-nums text-right">
@@ -657,7 +831,7 @@ export function AdminConsole({
                             type="button"
                             disabled={enrichingId === book.id}
                             onClick={() => handleEnrich(book.id)}
-                            title="Lookup author, genre, and cover online"
+                            title="Lookup author, series, genre, and cover online"
                             className="inline-flex items-center gap-1 px-2 py-1 rounded border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
                           >
                             <Sparkles className="w-3 h-3" />
@@ -671,6 +845,8 @@ export function AdminConsole({
                                 title: book.title,
                                 author: book.author,
                                 genre: book.genre,
+                                series: book.series || '',
+                                seriesIndex: book.seriesIndex !== null ? String(book.seriesIndex) : '',
                                 publishedYear: book.publishedYear,
                                 isbn: book.isbn,
                                 description: book.description,
@@ -700,6 +876,197 @@ export function AdminConsole({
                 </table>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* SECTION: SERIES & READING ORDER */}
+        {section === 'series' && (
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-semibold">Organize Series &amp; Reading Order</h2>
+                  <p className="text-xs text-stone-500 mt-1">
+                    Automatically initialize series names and reading order from Wikidata and Open Library, or assign
+                    and reorder volumes manually.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={detectingSeries || books.length === 0}
+                  onClick={handleDetectCatalogueSeries}
+                  className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {detectingSeries ? 'Detecting Series Online...' : 'Auto-Detect Series Online'}
+                </button>
+              </div>
+
+              <form onSubmit={handleAssignToSeries} className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-2 border-t border-stone-200 dark:border-stone-800 text-xs">
+                <div className="sm:col-span-5">
+                  <label className="block font-medium text-stone-600 dark:text-stone-300 mb-1">Volume</label>
+                  <select
+                    value={assignBookId}
+                    onChange={(e) => setAssignBookId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  >
+                    <option value="">Select a book from catalogue...</option>
+                    {unassignedBooks.length > 0 && (
+                      <optgroup label="Unassigned Volumes">
+                        {unassignedBooks.map((b) => (
+                          <option key={b.id} value={String(b.id)}>
+                            {b.title} — {b.author}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {groupedSeries.length > 0 && (
+                      <optgroup label="Already in a Series">
+                        {books
+                          .filter((b) => Boolean(b.series?.trim()))
+                          .map((b) => (
+                            <option key={b.id} value={String(b.id)}>
+                              {b.title} ({b.series}
+                              {b.seriesIndex !== null ? ` #${b.seriesIndex}` : ''})
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+                <div className="sm:col-span-4">
+                  <label className="block font-medium text-stone-600 dark:text-stone-300 mb-1">Series Name</label>
+                  <input
+                    type="text"
+                    list="existing-series-list"
+                    value={assignSeriesName}
+                    onChange={(e) => setAssignSeriesName(e.target.value)}
+                    placeholder="e.g. Foundation, Dune, Earthsea"
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div className="sm:col-span-1">
+                  <label className="block font-medium text-stone-600 dark:text-stone-300 mb-1">Order #</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    value={assignSeriesOrder}
+                    onChange={(e) => setAssignSeriesOrder(e.target.value)}
+                    placeholder="1"
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 font-mono tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-2 flex items-end">
+                  <button
+                    type="submit"
+                    disabled={assigningSeries || !assignBookId || !assignSeriesName.trim()}
+                    className="w-full px-4 py-2 font-medium rounded-lg bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917] hover:opacity-90 disabled:opacity-40 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {assigningSeries ? 'Saving...' : 'Assign'}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {groupedSeries.length === 0 ? (
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-10 text-center space-y-2">
+                <p className="font-serif text-lg">No series configured yet</p>
+                <p className="text-xs text-stone-500 max-w-md mx-auto">
+                  Run Auto-Detect Series Online above or assign volumes manually to build ordered reading lists.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {groupedSeries.map((group) => (
+                  <div
+                    key={group.name}
+                    className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden"
+                  >
+                    <div className="px-5 py-3.5 border-b border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-stone-900/40 flex items-center justify-between gap-4">
+                      <div>
+                        <h3 className="font-serif text-base font-medium text-[#1C1917] dark:text-[#F5F2EB]">
+                          {group.name}
+                        </h3>
+                      </div>
+                      <span className="text-xs font-mono tabular-nums text-stone-500">
+                        {group.books.length} {group.books.length === 1 ? 'volume' : 'volumes'}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-stone-200 dark:divide-stone-800">
+                      {group.books.map((book, idx) => (
+                        <div
+                          key={book.id}
+                          className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-stone-50/60 dark:hover:bg-stone-900/30"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="w-10 text-xs font-mono tabular-nums text-stone-500 shrink-0">
+                              {book.seriesIndex !== null ? `#${book.seriesIndex}` : `#${idx + 1}?`}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-stone-900 dark:text-stone-100 truncate">
+                                {book.title}
+                              </p>
+                              <p className="text-xs text-stone-500 truncate">{book.author}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0 || reorderingSeries === group.name}
+                              onClick={() => handleMoveSeriesBook(group.name, group.books, idx, -1)}
+                              title="Move earlier in reading order"
+                              className="p-1.5 rounded border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === group.books.length - 1 || reorderingSeries === group.name}
+                              onClick={() => handleMoveSeriesBook(group.name, group.books, idx, 1)}
+                              title="Move later in reading order"
+                              className="p-1.5 rounded border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingBook(book);
+                                setEditForm({
+                                  title: book.title,
+                                  author: book.author,
+                                  genre: book.genre,
+                                  series: book.series || '',
+                                  seriesIndex: book.seriesIndex !== null ? String(book.seriesIndex) : '',
+                                  publishedYear: book.publishedYear,
+                                  isbn: book.isbn,
+                                  description: book.description,
+                                });
+                              }}
+                              title="Edit volume metadata & decimal order"
+                              className="px-2 py-1 text-xs rounded border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveFromSeries(book)}
+                              title="Remove from this series"
+                              className="p-1.5 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1232,6 +1599,12 @@ export function AdminConsole({
         )}
       </main>
 
+      <datalist id="existing-series-list">
+        {existingSeriesNames.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
+
       {/* Edit Book Metadata Modal */}
       {editingBook && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -1274,6 +1647,31 @@ export function AdminConsole({
                     value={editForm.genre}
                     onChange={(e) => setEditForm({ ...editForm, genre: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label className="block font-medium mb-1">Series Name</label>
+                  <input
+                    type="text"
+                    list="existing-series-list"
+                    placeholder="Standalone (leave blank)"
+                    value={editForm.series}
+                    onChange={(e) => setEditForm({ ...editForm, series: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Reading Order</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    placeholder="1"
+                    value={editForm.seriesIndex}
+                    onChange={(e) => setEditForm({ ...editForm, seriesIndex: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 font-mono tabular-nums"
                   />
                 </div>
               </div>

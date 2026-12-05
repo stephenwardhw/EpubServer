@@ -339,13 +339,15 @@ export async function downloadFreeBookToCatalogue(input: {
 
     const result = await dbRun(
       `INSERT INTO books (
-        title, author, genre, description, language, isbn, published_year,
+        title, author, genre, series, series_index, description, language, isbn, published_year,
         format, filename, file_path, file_size, cover_path, source, external_id, metadata_enriched
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         metadata.title,
         metadata.author || 'Unknown Author',
         metadata.genre || 'Classic Literature',
+        metadata.series || '',
+        metadata.seriesIndex ?? null,
         metadata.description || '',
         metadata.language || 'en',
         metadata.isbn || '',

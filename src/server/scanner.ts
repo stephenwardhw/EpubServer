@@ -59,6 +59,8 @@ type WorkerMessage =
         title: string;
         author: string;
         genre: string;
+        series: string;
+        seriesIndex: number | null;
         description: string;
         language: string;
         isbn: string;
@@ -211,13 +213,15 @@ function ensureWorkerSpawned(): Worker {
         if (!existing) {
           await dbRun(
             `INSERT INTO books (
-              title, author, genre, description, language, isbn, published_year,
+              title, author, genre, series, series_index, description, language, isbn, published_year,
               format, filename, file_path, file_size, cover_path, source, metadata_enriched
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               b.title,
               b.author,
               b.genre,
+              b.series || '',
+              b.seriesIndex ?? null,
               b.description,
               b.language,
               b.isbn,

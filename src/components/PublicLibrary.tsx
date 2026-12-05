@@ -35,6 +35,7 @@ export function PublicLibrary({
   const [books, setBooks] = useState<Book[]>([]);
   const [genres, setGenres] = useState<FacetItem[]>([]);
   const [authors, setAuthors] = useState<FacetItem[]>([]);
+  const [seriesFacets, setSeriesFacets] = useState<FacetItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [authRequiredError, setAuthRequiredError] = useState(false);
   const [error, setError] = useState('');
@@ -42,7 +43,9 @@ export function PublicLibrary({
   const [query, setQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState('all');
   const [selectedAuthor, setSelectedAuthor] = useState('all');
+  const [selectedSeries, setSelectedSeries] = useState('all');
   const [selectedFormat, setSelectedFormat] = useState<'all' | 'epub' | 'pdf'>('all');
+  const [viewMode, setViewMode] = useState<'grid' | 'series'>('grid');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
 
   useEffect(() => {
@@ -56,12 +59,14 @@ export function PublicLibrary({
           q: query.trim(),
           genre: selectedGenre,
           author: selectedAuthor,
+          series: selectedSeries,
           format: selectedFormat,
         });
         if (!active) return;
         setBooks(res.books);
         setGenres(res.facets.genres);
         setAuthors(res.facets.authors);
+        setSeriesFacets(res.facets.series || []);
       } catch (err) {
         if (!active) return;
         const msg = err instanceof Error ? err.message : 'Unable to load catalog';
@@ -79,7 +84,7 @@ export function PublicLibrary({
       active = false;
       clearTimeout(timer);
     };
-  }, [query, selectedGenre, selectedAuthor, selectedFormat, user?.id, refreshSignal]);
+  }, [query, selectedGenre, selectedAuthor, selectedSeries, selectedFormat, user?.id, refreshSignal]);
 
   const featuredBook = books[0] || null;
   const requiresReaderAuthForDownload = Boolean(meta && !meta.inLocalVpn && !user);
@@ -171,13 +176,28 @@ export function PublicLibrary({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search local collection by title, author, or genre..."
-              aria-label="Search books by title, author, or genre"
+              placeholder="Search local collection by title, author, genre, or series..."
+              aria-label="Search books by title, author, genre, or series"
               className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {/* Series select */}
+            <select
+              value={selectedSeries}
+              onChange={(e) => setSelectedSeries(e.target.value)}
+              aria-label="Filter by series"
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412] cursor-pointer"
+            >
+              <option value="all">All Series ({seriesFacets.length})</option>
+              {seriesFacets.map((s) => (
+                <option key={s.name} value={s.name}>
+                  {s.name} ({s.count})
+                </option>
+              ))}
+            </select>
+
             {/* Author select */}
             <select
               value={selectedAuthor}
@@ -209,6 +229,32 @@ export function PublicLibrary({
                   {fmt === 'all' ? 'All' : fmt}
                 </button>
               ))}
+            </div>
+
+            {/* Shelf / Series Reading Order toggle */}
+            <div className="flex items-center gap-1 p-1 bg-stone-100 dark:bg-stone-900 rounded-lg border border-stone-200 dark:border-stone-800">
+              <button
+                type="button"
+                onClick={() => setViewMode('grid')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  viewMode === 'grid'
+                    ? 'bg-white dark:bg-stone-800 text-[#1C1917] dark:text-white shadow-xs'
+                    : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white'
+                }`}
+              >
+                Volumes
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('series')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  viewMode === 'series'
+                    ? 'bg-white dark:bg-stone-800 text-[#1C1917] dark:text-white shadow-xs'
+                    : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white'
+                }`}
+              >
+                By Series
+              </button>
             </div>
           </div>
         </section>
@@ -285,13 +331,18 @@ export function PublicLibrary({
                 Try clearing your search filter or ask an administrator to import books from the internet or watch
                 folder.
               </p>
-              {(query || selectedGenre !== 'all' || selectedAuthor !== 'all' || selectedFormat !== 'all') && (
+              {(query ||
+                selectedGenre !== 'all' ||
+                selectedAuthor !== 'all' ||
+                selectedSeries !== 'all' ||
+                selectedFormat !== 'all') && (
                 <button
                   type="button"
                   onClick={() => {
                     setQuery('');
                     setSelectedGenre('all');
                     setSelectedAuthor('all');
+                    setSelectedSeries('all');
                     setSelectedFormat('all');
                   }}
                   className="px-4 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
@@ -300,6 +351,168 @@ export function PublicLibrary({
                 </button>
               )}
             </div>
+          ) : viewMode === 'series' ? (
+            (() => {
+              const grouped = new Map<string, Book[]>();
+              const standalone: Book[] = [];
+              for (const b of books) {
+                if (b.series) {
+                  const arr = grouped.get(b.series) || [];
+                  arr.push(b);
+                  grouped.set(b.series, arr);
+                } else {
+                  standalone.push(b);
+                }
+              }
+              const sortedSeriesNames = Array.from(grouped.keys()).sort((a, b) => a.localeCompare(b));
+              const sortSeriesBooks = (list: Book[]) =>
+                [...list].sort((a, b) => {
+                  const ai = a.seriesIndex ?? Number.MAX_SAFE_INTEGER;
+                  const bi = b.seriesIndex ?? Number.MAX_SAFE_INTEGER;
+                  if (ai !== bi) return ai - bi;
+                  return a.title.localeCompare(b.title);
+                });
+
+              return (
+                <div className="space-y-8">
+                  {sortedSeriesNames.length === 0 ? (
+                    <div className="border border-stone-200 dark:border-stone-800 rounded-xl p-10 text-center space-y-2">
+                      <p className="font-serif text-xl text-[#1C1917] dark:text-[#F5F2EB]">
+                        No series assigned yet
+                      </p>
+                      <p className="text-sm text-stone-500 dark:text-stone-400">
+                        Administrators can organize books into series with reading order or auto-detect series from the
+                        internet in the Admin Console.
+                      </p>
+                    </div>
+                  ) : (
+                    sortedSeriesNames.map((seriesName) => {
+                      const items = sortSeriesBooks(grouped.get(seriesName) || []);
+                      return (
+                        <section
+                          key={seriesName}
+                          className="border border-stone-200 dark:border-stone-800 rounded-xl bg-white dark:bg-[#1A1816] overflow-hidden"
+                        >
+                          <div className="px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex flex-wrap items-baseline justify-between gap-2">
+                            <h2 className="font-serif text-xl font-medium text-[#1C1917] dark:text-[#F5F2EB]">
+                              {seriesName}
+                            </h2>
+                            <span className="text-xs font-mono tabular-nums text-stone-500">
+                              {items.length} {items.length === 1 ? 'volume' : 'volumes'} · Reading Order
+                            </span>
+                          </div>
+                          <ol className="divide-y divide-stone-200 dark:divide-stone-800">
+                            {items.map((book, idx) => (
+                              <li
+                                key={book.id}
+                                className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-stone-50/70 dark:hover:bg-stone-900/40"
+                              >
+                                <div className="flex items-center gap-4 min-w-0">
+                                  <span className="font-mono tabular-nums text-sm font-semibold text-[#9A3412] w-10 shrink-0">
+                                    #{book.seriesIndex ?? idx + 1}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedBook(book)}
+                                    className="w-11 shrink-0 cursor-pointer"
+                                  >
+                                    <BookCover
+                                      title={book.title}
+                                      author={book.author}
+                                      format={book.format}
+                                      coverPath={book.coverPath}
+                                      className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-800"
+                                    />
+                                  </button>
+                                  <div className="min-w-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedBook(book)}
+                                      className="text-left block cursor-pointer"
+                                    >
+                                      <p className="font-serif text-base font-medium text-[#1C1917] dark:text-[#F5F2EB] hover:text-[#9A3412] truncate">
+                                        {book.title}
+                                      </p>
+                                    </button>
+                                    <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                                      {book.author} · {book.genre} ·{' '}
+                                      <span className="font-mono uppercase">{book.format}</span>
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-4 shrink-0 pl-14 sm:pl-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onReadBook(book)}
+                                    className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer py-1 whitespace-nowrap"
+                                  >
+                                    <BookOpen className="w-3.5 h-3.5" />
+                                    {book.progress && book.progress.percentage > 0
+                                      ? `Resume (${book.progress.percentage}%)`
+                                      : 'Read'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownload(book)}
+                                    className="text-xs text-stone-500 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap"
+                                  >
+                                    {requiresReaderAuthForDownload ? (
+                                      <Lock className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Download className="w-3.5 h-3.5" />
+                                    )}
+                                    {requiresReaderAuthForDownload ? 'Sign in to Download' : 'Download'}
+                                  </button>
+                                </div>
+                              </li>
+                            ))}
+                          </ol>
+                        </section>
+                      );
+                    })
+                  )}
+
+                  {standalone.length > 0 && (
+                    <section className="space-y-4">
+                      <div className="flex items-baseline justify-between border-b border-stone-200 dark:border-stone-800 pb-2">
+                        <h2 className="font-serif text-lg font-medium text-stone-700 dark:text-stone-200">
+                          Standalone Volumes
+                        </h2>
+                        <span className="text-xs font-mono tabular-nums text-stone-400">
+                          {standalone.length} {standalone.length === 1 ? 'volume' : 'volumes'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-7 gap-y-8">
+                        {standalone.map((book) => (
+                          <article key={book.id} className="group flex flex-col justify-between space-y-3">
+                            <div className="space-y-3">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedBook(book)}
+                                className="w-full block text-left rounded-lg cursor-pointer"
+                              >
+                                <BookCover
+                                  title={book.title}
+                                  author={book.author}
+                                  format={book.format}
+                                  coverPath={book.coverPath}
+                                  className="aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800"
+                                />
+                              </button>
+                              <div className="space-y-1">
+                                <h3 className="font-serif text-base font-medium line-clamp-2">{book.title}</h3>
+                                <p className="text-xs text-stone-600 dark:text-stone-300 truncate">{book.author}</p>
+                              </div>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </div>
+              );
+            })()
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-7 gap-y-10">
               {books.map((book) => (
@@ -320,6 +533,12 @@ export function PublicLibrary({
                     </button>
 
                     <div className="space-y-1">
+                      {book.series && (
+                        <p className="text-xs font-mono tabular-nums text-[#9A3412] dark:text-[#FDBA74] truncate">
+                          {book.series}
+                          {book.seriesIndex !== null ? ` · #${book.seriesIndex}` : ''}
+                        </p>
+                      )}
                       <button
                         type="button"
                         onClick={() => setSelectedBook(book)}
@@ -413,6 +632,15 @@ export function PublicLibrary({
                 </p>
 
                 <dl className="grid grid-cols-2 gap-y-2 gap-x-4 pt-3 border-t border-stone-200 dark:border-stone-800 text-xs">
+                  {selectedBook.series && (
+                    <div className="col-span-2">
+                      <dt className="text-stone-400">Series &amp; Reading Order</dt>
+                      <dd className="font-medium text-[#9A3412] dark:text-[#FDBA74] font-mono tabular-nums">
+                        {selectedBook.series}
+                        {selectedBook.seriesIndex !== null ? ` · Book #${selectedBook.seriesIndex}` : ''}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt className="text-stone-400">Published</dt>
                     <dd className="font-mono tabular-nums">{selectedBook.publishedYear || '—'}</dd>
@@ -430,6 +658,43 @@ export function PublicLibrary({
                     <dd className="font-mono tabular-nums truncate">{selectedBook.isbn || '—'}</dd>
                   </div>
                 </dl>
+
+                {selectedBook.series && (() => {
+                  const companionVolumes = books
+                    .filter((b) => b.series === selectedBook.series)
+                    .sort((a, b) => {
+                      const ai = a.seriesIndex ?? Number.MAX_SAFE_INTEGER;
+                      const bi = b.seriesIndex ?? Number.MAX_SAFE_INTEGER;
+                      if (ai !== bi) return ai - bi;
+                      return a.title.localeCompare(b.title);
+                    });
+                  if (companionVolumes.length <= 1) return null;
+                  return (
+                    <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-1.5">
+                      <p className="text-xs font-semibold text-stone-500">Reading Order in {selectedBook.series}</p>
+                      <ol className="space-y-1 text-xs">
+                        {companionVolumes.map((vol, i) => (
+                          <li key={vol.id}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedBook(vol)}
+                              className={`text-left w-full flex items-center gap-2 py-0.5 cursor-pointer ${
+                                vol.id === selectedBook.id
+                                  ? 'font-semibold text-[#9A3412] dark:text-[#FDBA74]'
+                                  : 'text-stone-600 dark:text-stone-300 hover:underline'
+                              }`}
+                            >
+                              <span className="font-mono tabular-nums w-6 shrink-0">
+                                #{vol.seriesIndex ?? i + 1}
+                              </span>
+                              <span className="truncate">{vol.title}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  );
+                })()}
 
                 <div className="pt-2 flex flex-wrap items-center gap-3">
                   <button

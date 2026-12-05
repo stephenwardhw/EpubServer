@@ -14,6 +14,8 @@ interface OpdsBookRow {
   title: string;
   author: string;
   genre: string;
+  series: string;
+  series_index: number | null;
   description: string;
   language: string;
   published_year: string;
@@ -61,8 +63,18 @@ function renderAcquisitionEntries(books: OpdsBookRow[], baseUrl: string): string
           )}" type="image/jpeg"/>`
         : '';
 
+      const seriesBadge = book.series
+        ? book.series_index !== null && book.series_index !== undefined
+          ? `${book.series} #${book.series_index}`
+          : book.series
+        : '';
+      const displayTitle = seriesBadge ? `${book.title} (${seriesBadge})` : book.title;
+      const summaryText = seriesBadge
+        ? `[${seriesBadge}] ${book.description || `${book.title} by ${book.author}`}`
+        : book.description || `${book.title} by ${book.author}`;
+
       return `  <entry>
-    <title>${escapeXml(book.title)}</title>
+    <title>${escapeXml(displayTitle)}</title>
     <id>urn:folio:book:${book.id}</id>
     <updated>${escapeXml(toIsoDate(book.added_at))}</updated>
     <author>
@@ -70,7 +82,7 @@ function renderAcquisitionEntries(books: OpdsBookRow[], baseUrl: string): string
     </author>
     <category term="${escapeXml(book.genre)}" label="${escapeXml(book.genre)}"/>
     <dc:language xmlns:dc="http://purl.org/dc/terms/">${escapeXml(book.language || 'en')}</dc:language>
-    <summary type="text">${escapeXml(book.description || `${book.title} by ${book.author}`)}</summary>
+    <summary type="text">${escapeXml(summaryText)}</summary>
     <link rel="http://opds-spec.org/acquisition" href="${escapeXml(downloadUrl)}" type="${mimeType}" length="${book.file_size}"/>${coverTag}
   </entry>`;
     })
@@ -150,6 +162,13 @@ export function createOpdsRouter(): express.Router {
     <updated>${now}</updated>
     <content type="text">Explore the collection grouped by author.</content>
     <link rel="subsection" href="${escapeXml(baseUrl)}/opds/authors" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  </entry>
+  <entry>
+    <title>Browse by Series</title>
+    <id>urn:folio:series</id>
+    <updated>${now}</updated>
+    <content type="text">Explore book series ordered by reading sequence.</content>
+    <link rel="subsection" href="${escapeXml(baseUrl)}/opds/series" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
   </entry>
 </feed>`;
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8');
@@ -284,6 +303,55 @@ export function createOpdsRouter(): express.Router {
         id: `urn:folio:author:${author}`,
         title: `${author} — Folio`,
         selfHref: `${baseUrl}/opds/authors/${encodeURIComponent(author)}`,
+        baseUrl,
+        entriesXml: renderAcquisitionEntries(books, baseUrl),
+      })
+    );
+  });
+
+  router.get('/series', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const rows = await dbAll<{ series: string; count: number }>(
+      "SELECT series, COUNT(*) as count FROM books WHERE series <> '' GROUP BY series ORDER BY series ASC"
+    );
+    const now = new Date().toISOString();
+    const entries = rows
+      .map(
+        (r) => `  <entry>
+    <title>${escapeXml(r.series)} (${r.count})</title>
+    <id>urn:folio:series:${escapeXml(r.series)}</id>
+    <updated>${now}</updated>
+    <content type="text">${r.count} volume(s) in reading order</content>
+    <link rel="subsection" href="${escapeXml(baseUrl)}/opds/series/${encodeURIComponent(r.series)}" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>`
+      )
+      .join('\n');
+
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: 'urn:folio:series',
+        title: 'Series — Folio',
+        selfHref: `${baseUrl}/opds/series`,
+        baseUrl,
+        entriesXml: entries,
+      })
+    );
+  });
+
+  router.get('/series/:series', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const seriesName = req.params.series;
+    const books = await dbAll<OpdsBookRow>(
+      'SELECT * FROM books WHERE series = ? ORDER BY CASE WHEN series_index IS NULL THEN 1 ELSE 0 END ASC, series_index ASC, title ASC',
+      [seriesName]
+    );
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: `urn:folio:series:${seriesName}`,
+        title: `${seriesName} — Reading Order — Folio`,
+        selfHref: `${baseUrl}/opds/series/${encodeURIComponent(seriesName)}`,
         baseUrl,
         entriesXml: renderAcquisitionEntries(books, baseUrl),
       })

@@ -11,6 +11,8 @@ export interface ExtractedMetadata {
   title: string;
   author: string;
   genre: string;
+  series: string;
+  seriesIndex: number | null;
   description: string;
   language: string;
   isbn: string;
@@ -85,12 +87,38 @@ export function inferFromFilename(filename: string): { title: string; author: st
   };
 }
 
+function parseSeriesTag(raw: string): { series: string; seriesIndex: number | null } {
+  const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return { series: '', seriesIndex: null };
+
+  // Patterns like "The Lord of the Rings, #2", "Foundation (Book 1)", "Sherlock Holmes Series; 2"
+  const hashMatch = cleaned.match(/^(.+?)[,;:\s]+(?:#|book\s+|vol\.?\s*|volume\s+|part\s+)(\d+(?:\.\d+)?)\b/i);
+  if (hashMatch) {
+    const num = Number(hashMatch[2]);
+    return {
+      series: hashMatch[1].replace(/[,\s(]+$/, '').trim(),
+      seriesIndex: Number.isFinite(num) ? num : null,
+    };
+  }
+  const trailNumMatch = cleaned.match(/^(.+?)\s+#(\d+(?:\.\d+)?)$/);
+  if (trailNumMatch) {
+    const num = Number(trailNumMatch[2]);
+    return {
+      series: trailNumMatch[1].trim(),
+      seriesIndex: Number.isFinite(num) ? num : null,
+    };
+  }
+  return { series: cleaned, seriesIndex: null };
+}
+
 export async function extractLocalEpubMetadata(filePath: string): Promise<ExtractedMetadata> {
   const fallback = inferFromFilename(filePath);
   const result: ExtractedMetadata = {
     title: fallback.title,
     author: fallback.author,
     genre: 'Uncategorized',
+    series: '',
+    seriesIndex: null,
     description: '',
     language: 'en',
     isbn: '',
@@ -169,9 +197,47 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
     let coverMetaId = '';
     if (meta?.meta) {
       const metas = Array.isArray(meta.meta) ? meta.meta : [meta.meta];
+      const epub3Collections = new Map<string, string>();
+      const epub3Positions = new Map<string, number>();
+
       for (const m of metas) {
-        if (typeof m === 'object' && m !== null && (m as Record<string, string>)['@_name'] === 'cover') {
-          coverMetaId = (m as Record<string, string>)['@_content'] || '';
+        if (typeof m !== 'object' || m === null) continue;
+        const rec = m as Record<string, unknown>;
+        const attrName = String(rec['@_name'] || '');
+        const attrContent = String(rec['@_content'] || '').trim();
+        const attrProp = String(rec['@_property'] || '');
+        const attrId = String(rec['@_id'] || '');
+        const attrRefines = String(rec['@_refines'] || '').replace(/^#/, '');
+        const textVal = cleanText(rec);
+
+        if (attrName === 'cover') {
+          coverMetaId = attrContent;
+        } else if (attrName === 'calibre:series' && attrContent) {
+          result.series = attrContent.slice(0, 200);
+        } else if (attrName === 'calibre:series_index' && attrContent) {
+          const parsedIdx = Number(attrContent);
+          if (Number.isFinite(parsedIdx) && parsedIdx > 0) {
+            result.seriesIndex = parsedIdx;
+          }
+        } else if (attrProp === 'belongs-to-collection' && textVal) {
+          if (attrId) epub3Collections.set(attrId, textVal);
+          else if (!result.series) result.series = textVal.slice(0, 200);
+        } else if (attrProp === 'group-position' && textVal) {
+          const parsedPos = Number(textVal);
+          if (Number.isFinite(parsedPos) && parsedPos > 0) {
+            if (attrRefines) epub3Positions.set(attrRefines, parsedPos);
+            else if (result.seriesIndex === null) result.seriesIndex = parsedPos;
+          }
+        }
+      }
+
+      if (!result.series && epub3Collections.size > 0) {
+        const firstEntry = epub3Collections.entries().next().value as [string, string] | undefined;
+        if (firstEntry) {
+          result.series = firstEntry[1].slice(0, 200);
+          if (result.seriesIndex === null && epub3Positions.has(firstEntry[0])) {
+            result.seriesIndex = epub3Positions.get(firstEntry[0]) ?? null;
+          }
         }
       }
     }
@@ -212,6 +278,8 @@ export async function extractLocalPdfMetadata(filePath: string): Promise<Extract
     title: fallback.title,
     author: fallback.author,
     genre: 'Monograph / PDF',
+    series: '',
+    seriesIndex: null,
     description: '',
     language: 'en',
     isbn: '',
@@ -274,14 +342,159 @@ export async function downloadCoverSafely(urlString: string): Promise<string> {
   }
 }
 
+const WIKIDATA_HEADERS = {
+  'User-Agent': 'FolioBookServer/1.2.0 (personal-library-catalog; contact@local)',
+  Accept: 'application/json',
+};
+
+function cleanSeriesLabel(raw: string): string {
+  return raw
+    .replace(/\s*\((novel|book|fiction|fantasy|sci-fi|science fiction)?\s*series\)$/i, '')
+    .replace(/\s+novel series$/i, '')
+    .trim()
+    .slice(0, 200);
+}
+
+async function fetchJsonSafe<T>(url: string, headers: Record<string, string>, timeoutMs = 4500): Promise<T | null> {
+  try {
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers,
+    });
+    if (!resp.ok) return null;
+    const ct = resp.headers.get('content-type') || '';
+    if (!ct.includes('json')) return null;
+    return (await resp.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function lookupSeriesOnline(input: {
+  title: string;
+  author: string;
+  workKey?: string;
+}): Promise<{ series: string; seriesIndex: number | null }> {
+  const titleClean = input.title.split(':')[0].split(';')[0].trim();
+  if (!titleClean) return { series: '', seriesIndex: null };
+
+  // 1. Query Wikidata structured properties (P179 = part of the series, P1545 = series ordinal)
+  const wbSearch = await fetchJsonSafe<{
+    search?: Array<{ id: string; label?: string; description?: string }>;
+  }>(
+    `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(titleClean)}&language=en&format=json&limit=8`,
+    WIKIDATA_HEADERS
+  );
+
+  if (wbSearch?.search?.length) {
+    const authorLast =
+      input.author && input.author !== 'Unknown Author'
+        ? input.author.trim().split(/\s+/).pop()?.toLowerCase() || ''
+        : '';
+
+    const scored = wbSearch.search
+      .map((item) => {
+        const desc = (item.description || '').toLowerCase();
+        const label = (item.label || '').toLowerCase();
+        let score = 0;
+        if (/\b(novel|book|novella|short story|story collection|work|trilogy|monograph)\b/.test(desc)) score += 4;
+        if (/\b(film|movie|television|tv|album|song|video game|painting|disambiguation)\b/.test(desc)) score -= 6;
+        if (authorLast && authorLast.length > 2 && desc.includes(authorLast)) score += 5;
+        if (label === titleClean.toLowerCase()) score += 2;
+        return { item, score };
+      })
+      .filter((s) => s.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4);
+
+    if (scored.length > 0) {
+      const ids = scored.map((s) => s.item.id).join('|');
+      const entData = await fetchJsonSafe<{
+        entities?: Record<
+          string,
+          {
+            claims?: {
+              P179?: Array<{
+                mainsnak?: { datavalue?: { value?: { id?: string } } };
+                qualifiers?: {
+                  P1545?: Array<{ datavalue?: { value?: string } }>;
+                  P155?: unknown[];
+                  P156?: unknown[];
+                };
+              }>;
+            };
+          }
+        >;
+      }>(
+        `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${ids}&props=claims&format=json`,
+        WIKIDATA_HEADERS
+      );
+
+      for (const { item } of scored) {
+        const claim = entData?.entities?.[item.id]?.claims?.P179?.[0];
+        const seriesId = claim?.mainsnak?.datavalue?.value?.id;
+        if (!seriesId) continue;
+
+        const ordinalRaw = claim.qualifiers?.P1545?.[0]?.datavalue?.value;
+        let seriesIndex: number | null = null;
+        if (ordinalRaw) {
+          const parsed = Number(ordinalRaw);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            seriesIndex = parsed;
+          }
+        } else if (!claim.qualifiers?.P155?.length && claim.qualifiers?.P156?.length) {
+          // Has a sequel (P156) and no predecessor (P155) => Book 1
+          seriesIndex = 1;
+        }
+
+        const seriesEnt = await fetchJsonSafe<{
+          entities?: Record<string, { labels?: { en?: { value?: string } } }>;
+        }>(
+          `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${seriesId}&props=labels&languages=en&format=json`,
+          WIKIDATA_HEADERS
+        );
+
+        const label = seriesEnt?.entities?.[seriesId]?.labels?.en?.value;
+        if (label) {
+          return { series: cleanSeriesLabel(label), seriesIndex };
+        }
+      }
+    }
+  }
+
+  // 2. Fallback: Open Library work editions often list "series": ["Series Name, #2"]
+  if (input.workKey) {
+    const edData = await fetchJsonSafe<{
+      entries?: Array<{ series?: string[] }>;
+    }>(`https://openlibrary.org${input.workKey}/editions.json?limit=8`, {
+      'User-Agent': 'FolioBookServer/1.2.0',
+    });
+
+    for (const entry of edData?.entries || []) {
+      const rawSeries = entry.series?.[0];
+      if (!rawSeries) continue;
+      const parsed = parseSeriesTag(rawSeries);
+      if (parsed.series) {
+        return { series: cleanSeriesLabel(parsed.series), seriesIndex: parsed.seriesIndex };
+      }
+    }
+  }
+
+  return { series: '', seriesIndex: null };
+}
+
 export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<{
   metadata: ExtractedMetadata;
   enriched: boolean;
 }> {
   const updated: ExtractedMetadata = { ...current };
   let enriched = false;
+  let openLibraryWorkKey: string | undefined;
 
-  logInfo('metadata', `Enriching metadata online for "${current.title}" (author="${current.author}", genre="${current.genre}")`);
+  logInfo(
+    'metadata',
+    `Enriching metadata online for "${current.title}" (author="${current.author}", genre="${current.genre}")`
+  );
 
   try {
     const queryParams = new URLSearchParams({
@@ -300,6 +513,7 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
     if (olResp.ok) {
       const data = (await olResp.json()) as {
         docs?: Array<{
+          key?: string;
           title?: string;
           author_name?: string[];
           subject?: string[];
@@ -311,6 +525,7 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
 
       const doc = data.docs?.[0];
       if (doc) {
+        if (doc.key) openLibraryWorkKey = doc.key;
         if ((updated.author === 'Unknown Author' || !updated.author) && doc.author_name?.[0]) {
           updated.author = doc.author_name[0];
           enriched = true;
@@ -337,7 +552,40 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
       }
     }
   } catch (err) {
-    logWarn('metadata', `Open Library lookup skipped for "${current.title}": ${err instanceof Error ? err.message : 'network unavailable'}`);
+    logWarn(
+      'metadata',
+      `Open Library lookup skipped for "${current.title}": ${err instanceof Error ? err.message : 'network unavailable'}`
+    );
+  }
+
+  // Automatic Series & Reading Order lookup if missing series or reading order
+  if (!updated.series || updated.seriesIndex === null) {
+    try {
+      const foundSeries = await lookupSeriesOnline({
+        title: updated.title,
+        author: updated.author,
+        workKey: openLibraryWorkKey,
+      });
+      if (!updated.series && foundSeries.series) {
+        updated.series = foundSeries.series;
+        enriched = true;
+      }
+      if (
+        updated.seriesIndex === null &&
+        foundSeries.seriesIndex !== null &&
+        (!updated.series ||
+          !foundSeries.series ||
+          updated.series.toLowerCase() === foundSeries.series.toLowerCase())
+      ) {
+        updated.seriesIndex = foundSeries.seriesIndex;
+        enriched = true;
+      }
+    } catch (err) {
+      logWarn(
+        'metadata',
+        `Series lookup skipped for "${current.title}": ${err instanceof Error ? err.message : 'network unavailable'}`
+      );
+    }
   }
 
   // Secondary check on Gutendex if still missing genre/author
@@ -378,13 +626,16 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
         }
       }
     } catch (err) {
-      logWarn('metadata', `Gutendex lookup skipped for "${current.title}": ${err instanceof Error ? err.message : 'network unavailable'}`);
+      logWarn(
+        'metadata',
+        `Gutendex lookup skipped for "${current.title}": ${err instanceof Error ? err.message : 'network unavailable'}`
+      );
     }
   }
 
   logInfo(
     'metadata',
-    `Completed metadata resolution for "${updated.title}": author="${updated.author}", genre="${updated.genre}", enriched=${enriched}`
+    `Completed metadata resolution for "${updated.title}": author="${updated.author}", genre="${updated.genre}", series="${updated.series || 'none'}" (#${updated.seriesIndex ?? '-'}), enriched=${enriched}`
   );
   return { metadata: updated, enriched };
 }

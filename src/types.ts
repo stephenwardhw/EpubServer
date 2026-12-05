@@ -14,6 +14,8 @@ export interface Book {
   title: string;
   author: string;
   genre: string;
+  series: string;
+  seriesIndex: number | null;
   description: string;
   language: string;
   isbn: string;

@@ -90,15 +90,17 @@ export async function fetchBooks(filters: {
   q?: string;
   genre?: string;
   author?: string;
+  series?: string;
   format?: string;
 }): Promise<{
   books: Book[];
-  facets: { genres: FacetItem[]; authors: FacetItem[] };
+  facets: { genres: FacetItem[]; authors: FacetItem[]; series: FacetItem[] };
 }> {
   const params = new URLSearchParams();
   if (filters.q) params.set('q', filters.q);
   if (filters.genre && filters.genre !== 'all') params.set('genre', filters.genre);
   if (filters.author && filters.author !== 'all') params.set('author', filters.author);
+  if (filters.series && filters.series !== 'all') params.set('series', filters.series);
   if (filters.format && filters.format !== 'all') params.set('format', filters.format);
   const qs = params.toString();
   return apiRequest(`/api/books${qs ? `?${qs}` : ''}`);
@@ -185,7 +187,9 @@ export async function fetchAdminBooks(): Promise<{ books: Book[] }> {
 
 export async function updateAdminBook(
   id: number,
-  data: Partial<Pick<Book, 'title' | 'author' | 'genre' | 'publishedYear' | 'isbn' | 'description'>>
+  data: Partial<
+    Pick<Book, 'title' | 'author' | 'genre' | 'series' | 'seriesIndex' | 'publishedYear' | 'isbn' | 'description'>
+  >
 ): Promise<{ book: Book }> {
   return apiRequest(`/api/admin/books/${id}`, {
     method: 'PATCH',
@@ -196,6 +200,23 @@ export async function updateAdminBook(
 export async function enrichAdminBook(id: number): Promise<{ enriched: boolean; book: Book }> {
   return apiRequest(`/api/admin/books/${id}/enrich`, {
     method: 'POST',
+  });
+}
+
+export async function enrichCatalogueSeries(): Promise<{
+  checked: number;
+  updated: number;
+  matchedBooks: Array<{ id: number; title: string; series: string; seriesIndex: number | null }>;
+}> {
+  return apiRequest('/api/admin/books/enrich-series', {
+    method: 'POST',
+  });
+}
+
+export async function reorderSeriesBooks(series: string, orderedBookIds: number[]): Promise<{ ok: boolean }> {
+  return apiRequest('/api/admin/series/reorder', {
+    method: 'POST',
+    body: JSON.stringify({ series, orderedBookIds }),
   });
 }
 
