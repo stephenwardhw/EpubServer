@@ -2,6 +2,7 @@ import fs from 'fs';
 import mysql from 'mysql2/promise';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from './config.ts';
+import { logError, logInfo } from './logger.ts';
 
 export interface DbStatus {
   configuredClient: 'mysql' | 'sqlite';
@@ -17,11 +18,76 @@ let mysqlPool: mysql.Pool | null = null;
 let sqliteDb: DatabaseSync | null = null;
 
 export const dbStatus: DbStatus = {
-  configuredClient: config.dbClient as 'mysql' | 'sqlite',
-  activeClient: 'sqlite',
+  configuredClient: config.dbClient,
+  activeClient: config.dbClient,
   host: config.mysql.host,
   database: config.mysql.database,
 };
+
+interface MysqlLikeError extends Error {
+  code?: string;
+  errno?: number;
+  sqlState?: string;
+  sqlMessage?: string;
+  syscall?: string;
+  address?: string;
+  port?: number;
+  fatal?: boolean;
+  cause?: unknown;
+}
+
+function getMysqlTroubleshootingHint(err: MysqlLikeError): string {
+  const code = err.code || '';
+  const msg = `${err.message || ''} ${err.sqlMessage || ''}`.toLowerCase();
+
+  if (msg.includes('caching_sha2_password')) {
+    return 'MySQL 8 caching_sha2_password requires TLS (DB_SSL="true"), a pinned key (DB_SERVER_PUBLIC_KEY_PATH), or DB_ALLOW_PUBLIC_KEY_RETRIEVAL="true" on a trusted LAN/VPN.';
+  }
+  if (code === 'ECONNREFUSED') {
+    return `Connection refused at ${config.mysql.host}:${config.mysql.port}. Verify MySQL is running, listening on that port, and bind-address allows connections from this host.`;
+  }
+  if (code === 'ETIMEDOUT' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
+    return `Network timeout/unreachable connecting to ${config.mysql.host}:${config.mysql.port}. Check firewall rules, port 3306, and VPN/LAN routing.`;
+  }
+  if (code === 'ENOTFOUND') {
+    return `DNS lookup failed for DB_HOST="${config.mysql.host}". Verify the hostname or IP address in .env.`;
+  }
+  if (code === 'ER_ACCESS_DENIED_ERROR' || err.errno === 1045) {
+    return `Authentication rejected for user "${config.mysql.user}". Check DB_USER, DB_PASSWORD, and ensure MySQL grants access from this client host (e.g. '${config.mysql.user}'@'%').`;
+  }
+  if (code === 'ER_DBACCESS_DENIED_ERROR' || err.errno === 1044) {
+    return `User "${config.mysql.user}" lacks privileges on database "${config.mysql.database}". Run GRANT ALL PRIVILEGES ON \`${config.mysql.database}\`.* TO '${config.mysql.user}'@'%'.`;
+  }
+  if (msg.includes('ssl') || msg.includes('certificate') || code === 'HANDSHAKE_SSL_ERROR') {
+    return 'TLS/SSL handshake failed. Verify DB_SSL, DB_SSL_CA_PATH, or set DB_SSL_REJECT_UNAUTHORIZED="false" for self-signed certificates.';
+  }
+  return 'Verify DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, and network connectivity in .env.';
+}
+
+function formatMysqlFailureDetails(err: unknown, stage: string): string {
+  const e = (err instanceof Error ? err : new Error(String(err))) as MysqlLikeError;
+  const sslCaExists = config.mysql.sslCaPath ? fs.existsSync(config.mysql.sslCaPath) : false;
+  const pubKeyExists = config.mysql.serverPublicKeyPath ? fs.existsSync(config.mysql.serverPublicKeyPath) : false;
+
+  const lines = [
+    `MySQL connection failed during stage: ${stage}`,
+    `  Message      : ${e.message || 'Unknown error'}`,
+    `  Code / Errno : ${e.code || 'N/A'} / ${e.errno !== undefined ? e.errno : 'N/A'}`,
+    ...(e.sqlState || e.sqlMessage
+      ? [`  SQL State/Msg: ${e.sqlState || 'N/A'} — ${e.sqlMessage || ''}`]
+      : []),
+    ...(e.syscall || e.address
+      ? [`  Socket Info  : syscall=${e.syscall || 'N/A'}, address=${e.address || 'N/A'}, port=${e.port ?? 'N/A'}`]
+      : []),
+    ...(typeof e.fatal === 'boolean' ? [`  Fatal        : ${e.fatal}`] : []),
+    ...(e.cause ? [`  Cause        : ${e.cause instanceof Error ? e.cause.message : String(e.cause)}`] : []),
+    `  Target       : mysql://${config.mysql.user}@${config.mysql.host}:${config.mysql.port}/${config.mysql.database} (passwordSet=${Boolean(config.mysql.password)})`,
+    `  Auth/TLS Cfg : ssl=${config.mysql.ssl}, rejectUnauthorized=${config.mysql.sslRejectUnauthorized}, sslCaPath=${config.mysql.sslCaPath || 'none'} (exists=${sslCaExists}), serverPublicKeyPath=${config.mysql.serverPublicKeyPath || 'none'} (exists=${pubKeyExists}), allowPublicKeyRetrieval=${config.mysql.allowPublicKeyRetrieval}`,
+    `  Hint         : ${getMysqlTroubleshootingHint(e)}`,
+  ];
+
+  return lines.join('\n');
+}
 
 function buildMysqlConnectionOptions(database?: string): mysql.PoolOptions {
   const opts: mysql.PoolOptions = {
@@ -29,7 +95,7 @@ function buildMysqlConnectionOptions(database?: string): mysql.PoolOptions {
     port: config.mysql.port,
     user: config.mysql.user,
     password: config.mysql.password,
-    connectTimeout: 3000,
+    connectTimeout: 5000,
   };
 
   if (database) {
@@ -55,16 +121,33 @@ function buildMysqlConnectionOptions(database?: string): mysql.PoolOptions {
   return opts;
 }
 
-async function initMysql(): Promise<boolean> {
+async function initMysql(): Promise<void> {
+  const safeDbName = config.mysql.database.replace(/[^a-zA-Z0-9_]/g, '');
+  logInfo(
+    'database',
+    `Connecting to MySQL at ${config.mysql.host}:${config.mysql.port}/${safeDbName || config.mysql.database} as "${config.mysql.user}" (ssl=${config.mysql.ssl}, allowPublicKeyRetrieval=${config.mysql.allowPublicKeyRetrieval})...`
+  );
+
+  let bootstrapConn: mysql.Connection | null = null;
   try {
-    // First connect without database to ensure database exists if permitted
-    const bootstrapConn = await mysql.createConnection(buildMysqlConnectionOptions());
-    const safeDbName = config.mysql.database.replace(/[^a-zA-Z0-9_]/g, '');
+    bootstrapConn = await mysql.createConnection(buildMysqlConnectionOptions());
     if (safeDbName) {
-      await bootstrapConn.query(`CREATE DATABASE IF NOT EXISTS \`${safeDbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+      await bootstrapConn.query(
+        `CREATE DATABASE IF NOT EXISTS \`${safeDbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      );
     }
     await bootstrapConn.end();
+    bootstrapConn = null;
+  } catch (err) {
+    if (bootstrapConn) {
+      await bootstrapConn.end().catch(() => {});
+    }
+    const details = formatMysqlFailureDetails(err, 'bootstrap (TCP/TLS handshake, auth, or CREATE DATABASE)');
+    logError('database', `\n${details}`);
+    throw new Error(details);
+  }
 
+  try {
     mysqlPool = mysql.createPool({
       ...buildMysqlConnectionOptions(safeDbName || config.mysql.database),
       waitForConnections: true,
@@ -74,16 +157,15 @@ async function initMysql(): Promise<boolean> {
     await mysqlPool.query('SELECT 1');
     dbStatus.activeClient = 'mysql';
     dbStatus.fallbackReason = undefined;
-    return true;
+    logInfo('database', `MySQL connection established successfully (${config.mysql.host}:${config.mysql.port}/${safeDbName || config.mysql.database}).`);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unable to reach MySQL server';
-    dbStatus.activeClient = 'sqlite';
-    dbStatus.fallbackReason = `MySQL (${config.mysql.host}:${config.mysql.port}) unavailable: ${message}. Using embedded SQLite at ${config.sqlitePath}.`;
     if (mysqlPool) {
       await mysqlPool.end().catch(() => {});
       mysqlPool = null;
     }
-    return false;
+    const details = formatMysqlFailureDetails(err, 'pool verification (database selection / SELECT 1)');
+    logError('database', `\n${details}`);
+    throw new Error(details);
   }
 }
 
@@ -92,14 +174,12 @@ function initSqlite(): void {
   sqliteDb.exec('PRAGMA journal_mode = WAL;');
   sqliteDb.exec('PRAGMA foreign_keys = ON;');
   dbStatus.activeClient = 'sqlite';
+  logInfo('database', `Initialized embedded SQLite database at ${config.sqlitePath}`);
 }
 
 export async function initDatabase(): Promise<void> {
   if (config.dbClient === 'mysql') {
-    const ok = await initMysql();
-    if (!ok) {
-      initSqlite();
-    }
+    await initMysql();
   } else {
     initSqlite();
   }
@@ -243,8 +323,13 @@ async function createSchema(): Promise<void> {
 
 export async function dbAll<T = Record<string, unknown>>(sql: string, params: SqlParam[] = []): Promise<T[]> {
   if (dbStatus.activeClient === 'mysql' && mysqlPool) {
-    const [rows] = await mysqlPool.execute(sql, params);
-    return rows as T[];
+    try {
+      const [rows] = await mysqlPool.execute(sql, params);
+      return rows as T[];
+    } catch (err) {
+      logError('database', `\n${formatMysqlFailureDetails(err, 'query execution (dbAll)')}`);
+      throw err;
+    }
   }
   if (!sqliteDb) throw new Error('Database not initialized');
   const stmt = sqliteDb.prepare(sql);
@@ -258,12 +343,17 @@ export async function dbGet<T = Record<string, unknown>>(sql: string, params: Sq
 
 export async function dbRun(sql: string, params: SqlParam[] = []): Promise<{ insertId: number; changes: number }> {
   if (dbStatus.activeClient === 'mysql' && mysqlPool) {
-    const [result] = await mysqlPool.execute(sql, params);
-    const info = result as mysql.ResultSetHeader;
-    return {
-      insertId: Number(info.insertId || 0),
-      changes: Number(info.affectedRows || 0),
-    };
+    try {
+      const [result] = await mysqlPool.execute(sql, params);
+      const info = result as mysql.ResultSetHeader;
+      return {
+        insertId: Number(info.insertId || 0),
+        changes: Number(info.affectedRows || 0),
+      };
+    } catch (err) {
+      logError('database', `\n${formatMysqlFailureDetails(err, 'query execution (dbRun)')}`);
+      throw err;
+    }
   }
   if (!sqliteDb) throw new Error('Database not initialized');
   const stmt = sqliteDb.prepare(sql);

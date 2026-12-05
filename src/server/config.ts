@@ -30,6 +30,14 @@ const defaultCidrs = '127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/
 
 const parsedPort = Number(process.env.PORT);
 
+function resolveDbClient(): 'mysql' | 'sqlite' {
+  const explicit = (process.env.DB_CLIENT || '').trim().toLowerCase();
+  if (explicit === 'sqlite') return 'sqlite';
+  if (explicit === 'mysql') return 'mysql';
+  if (process.env.DB_HOST && process.env.DB_HOST.trim().length > 0) return 'mysql';
+  return 'sqlite';
+}
+
 export const config = {
   rootDir,
   port: Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 3000,
@@ -37,7 +45,7 @@ export const config = {
     process.env.BUILD_VERSION && /^\d+\.\d+\.\d+$/.test(process.env.BUILD_VERSION.trim())
       ? process.env.BUILD_VERSION.trim()
       : readPackageVersion(),
-  dbClient: (process.env.DB_CLIENT || 'mysql').toLowerCase() === 'sqlite' ? 'sqlite' : 'mysql',
+  dbClient: resolveDbClient(),
   mysql: {
     host: process.env.DB_HOST || '127.0.0.1',
     port: Number(process.env.DB_PORT || 3306),
