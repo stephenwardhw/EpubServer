@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { config, isPathInside } from './config.ts';
+import { config, isPathInside, resolveCatalogueDestination } from './config.ts';
 import { dbGet, dbRun } from './db.ts';
+import { logError, logInfo, logWarn } from './logger.ts';
 import {
   downloadCoverSafely,
   enrichMetadataOnline,
@@ -70,6 +71,8 @@ export async function searchFreeInternetBooks(query: string): Promise<InternetBo
   const trimmed = query.trim();
   if (!trimmed) return results;
 
+  logInfo('internet-search', `Searching public-domain repositories for "${trimmed}"...`);
+
   // 1. Search Project Gutenberg via Gutendex
   try {
     const url = `https://gutendex.com/books?search=${encodeURIComponent(trimmed)}`;
@@ -116,9 +119,10 @@ export async function searchFreeInternetBooks(query: string): Promise<InternetBo
           downloadCount: item.download_count,
         });
       }
+      logInfo('internet-search', `Gutendex returned ${results.length} EPUB match(es) for "${trimmed}".`);
     }
-  } catch {
-    // Gutendex unavailable
+  } catch (err) {
+    logWarn('internet-search', `Gutendex search error: ${err instanceof Error ? err.message : 'unavailable'}`);
   }
 
   // 2. Search Open Library / Internet Archive public domain fulltext EPUBs
@@ -142,6 +146,7 @@ export async function searchFreeInternetBooks(query: string): Promise<InternetBo
           language?: string[];
         }>;
       };
+      let olCount = 0;
       for (const doc of data.docs || []) {
         if (!doc.public_scan_b || !doc.ia?.[0]) continue;
         const iaId = doc.ia[0];
@@ -163,16 +168,18 @@ export async function searchFreeInternetBooks(query: string): Promise<InternetBo
           language: doc.language?.[0] || 'en',
           publishedYear: doc.first_publish_year ? String(doc.first_publish_year) : '',
         });
+        olCount++;
       }
+      logInfo('internet-search', `Open Library / Internet Archive added ${olCount} additional EPUB match(es).`);
     }
-  } catch {
-    // Open Library unavailable
+  } catch (err) {
+    logWarn('internet-search', `Open Library search error: ${err instanceof Error ? err.message : 'unavailable'}`);
   }
 
   return results;
 }
 
-async function fetchWithAllowlistedRedirects(startUrl: string): Promise<Response> {
+async function fetchWithAllowlistedRedirects(startUrl: string, title: string): Promise<Response> {
   let currentUrl = startUrl;
   for (let hop = 0; hop < 5; hop++) {
     const parsed = new URL(currentUrl);
@@ -183,9 +190,10 @@ async function fetchWithAllowlistedRedirects(startUrl: string): Promise<Response
       throw new Error(`Host ${parsed.hostname} is not in the trusted public-domain book host allowlist`);
     }
 
+    logInfo('internet-download', `[${title}] Fetching hop ${hop + 1} from ${parsed.hostname}...`);
     const resp = await fetch(parsed.toString(), {
       redirect: 'manual',
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(25000),
       headers: { 'User-Agent': 'FolioBookServer/1.2.0' },
     });
 
@@ -202,6 +210,48 @@ async function fetchWithAllowlistedRedirects(startUrl: string): Promise<Response
     return resp;
   }
   throw new Error('Too many redirects while downloading book');
+}
+
+async function readResponseBufferWithProgress(resp: Response, title: string): Promise<Buffer> {
+  const maxBytes = 50 * 1024 * 1024;
+  const totalBytes = Number(resp.headers.get('content-length') || 0);
+
+  if (!resp.body) {
+    const ab = await resp.arrayBuffer();
+    return Buffer.from(ab);
+  }
+
+  const reader = resp.body.getReader();
+  const chunks: Buffer[] = [];
+  let received = 0;
+  let nextPctMilestone = 25;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+
+    received += value.byteLength;
+    if (received > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error('File exceeds 50 MB size limit.');
+    }
+    chunks.push(Buffer.from(value));
+
+    if (totalBytes > 0) {
+      const pct = Math.floor((received / totalBytes) * 100);
+      if (pct >= nextPctMilestone) {
+        logInfo(
+          'internet-download',
+          `[${title}] Download progress: ${Math.min(pct, 100)}% (${(received / 1024).toFixed(0)} KB / ${(totalBytes / 1024).toFixed(0)} KB)`
+        );
+        while (nextPctMilestone <= pct) nextPctMilestone += 25;
+      }
+    }
+  }
+
+  logInfo('internet-download', `[${title}] Download complete (${(received / 1024).toFixed(1)} KB).`);
+  return Buffer.concat(chunks);
 }
 
 export function sanitizeFilename(name: string, ext: string): string {
@@ -228,80 +278,103 @@ export async function downloadFreeBookToCatalogue(input: {
 }): Promise<{ id: number; title: string; author: string; genre: string }> {
   const format = input.format === 'pdf' ? 'pdf' : 'epub';
   const ext = format === 'pdf' ? '.pdf' : '.epub';
+  const startedAt = Date.now();
 
-  const resp = await fetchWithAllowlistedRedirects(input.downloadUrl);
-  const arrayBuffer = await resp.arrayBuffer();
-  if (arrayBuffer.byteLength < 256) {
-    throw new Error('Downloaded file was empty or invalid.');
-  }
-  if (arrayBuffer.byteLength > 50 * 1024 * 1024) {
-    throw new Error('File exceeds 50 MB size limit.');
-  }
+  logInfo('internet-download', `Starting download for "${input.title}" (${format.toUpperCase()})`);
 
-  const filename = sanitizeFilename(input.title, ext);
-  const destPath = path.resolve(config.libraryDir, filename);
-  if (!isPathInside(config.libraryDir, destPath)) {
-    throw new Error('Invalid destination path');
-  }
+  let tempPath = '';
+  try {
+    const resp = await fetchWithAllowlistedRedirects(input.downloadUrl, input.title);
+    const buffer = await readResponseBufferWithProgress(resp, input.title);
+    if (buffer.byteLength < 256) {
+      throw new Error('Downloaded file was empty or invalid.');
+    }
 
-  fs.writeFileSync(destPath, Buffer.from(arrayBuffer));
+    const filename = sanitizeFilename(input.title, ext);
+    tempPath = path.resolve(config.libraryDir, `.tmp-${filename}`);
+    if (!isPathInside(config.libraryDir, tempPath)) {
+      throw new Error('Invalid temporary download path');
+    }
+    fs.writeFileSync(tempPath, buffer);
 
-  const extracted =
-    format === 'pdf'
-      ? await extractLocalPdfMetadata(destPath)
-      : await extractLocalEpubMetadata(destPath);
+    logInfo('internet-download', `[${input.title}] Extracting embedded metadata...`);
+    const extracted =
+      format === 'pdf'
+        ? await extractLocalPdfMetadata(tempPath)
+        : await extractLocalEpubMetadata(tempPath);
 
-  if (input.title && extracted.title === 'Untitled Volume') extracted.title = input.title;
-  if (input.author && extracted.author === 'Unknown Author') extracted.author = input.author;
-  if (input.genre && extracted.genre === 'Uncategorized') extracted.genre = input.genre;
-  if (input.publishedYear && !extracted.publishedYear) extracted.publishedYear = input.publishedYear;
-  if (input.language) extracted.language = input.language;
+    if (input.title && extracted.title === 'Untitled Volume') extracted.title = input.title;
+    if (input.author && extracted.author === 'Unknown Author') extracted.author = input.author;
+    if (input.genre && extracted.genre === 'Uncategorized') extracted.genre = input.genre;
+    if (input.publishedYear && !extracted.publishedYear) extracted.publishedYear = input.publishedYear;
+    if (input.language) extracted.language = input.language;
 
-  if (!extracted.coverPath && input.coverUrl) {
-    extracted.coverPath = await downloadCoverSafely(input.coverUrl);
-  }
+    if (!extracted.coverPath && input.coverUrl) {
+      extracted.coverPath = await downloadCoverSafely(input.coverUrl);
+    }
 
-  const { metadata, enriched } = await enrichMetadataOnline(extracted);
-  const stat = fs.statSync(destPath);
+    const { metadata, enriched } = await enrichMetadataOnline(extracted);
 
-  const existing = await dbGet<{ id: number }>('SELECT id FROM books WHERE file_path = ?', [destPath]);
-  if (existing) {
+    const destPath = resolveCatalogueDestination({
+      genre: metadata.genre,
+      author: metadata.author,
+      filename,
+    });
+    fs.renameSync(tempPath, destPath);
+    tempPath = '';
+
+    const stat = fs.statSync(destPath);
+    const relDest = path.relative(config.libraryDir, destPath);
+    logInfo('internet-download', `[${metadata.title}] Placed into catalogue folder: ${relDest}`);
+
+    const existing = await dbGet<{ id: number }>('SELECT id FROM books WHERE file_path = ?', [destPath]);
+    if (existing) {
+      return {
+        id: existing.id,
+        title: metadata.title,
+        author: metadata.author,
+        genre: metadata.genre,
+      };
+    }
+
+    const result = await dbRun(
+      `INSERT INTO books (
+        title, author, genre, description, language, isbn, published_year,
+        format, filename, file_path, file_size, cover_path, source, external_id, metadata_enriched
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        metadata.title,
+        metadata.author || 'Unknown Author',
+        metadata.genre || 'Classic Literature',
+        metadata.description || '',
+        metadata.language || 'en',
+        metadata.isbn || '',
+        metadata.publishedYear || '',
+        format,
+        filename,
+        destPath,
+        stat.size,
+        metadata.coverPath || '',
+        input.source || 'gutenberg',
+        input.externalId || '',
+        enriched ? 1 : 0,
+      ]
+    );
+
+    const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
+    logInfo('internet-download', `Finished importing "${metadata.title}" in ${elapsedSec}s (book id=${result.insertId}).`);
+
     return {
-      id: existing.id,
+      id: result.insertId,
       title: metadata.title,
       author: metadata.author,
       genre: metadata.genre,
     };
+  } catch (err) {
+    if (tempPath && fs.existsSync(tempPath)) {
+      fs.unlinkSync(tempPath);
+    }
+    logError('internet-download', `Failed downloading "${input.title}"`, err);
+    throw err;
   }
-
-  const result = await dbRun(
-    `INSERT INTO books (
-      title, author, genre, description, language, isbn, published_year,
-      format, filename, file_path, file_size, cover_path, source, external_id, metadata_enriched
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      metadata.title,
-      metadata.author || 'Unknown Author',
-      metadata.genre || 'Classic Literature',
-      metadata.description || '',
-      metadata.language || 'en',
-      metadata.isbn || '',
-      metadata.publishedYear || '',
-      format,
-      filename,
-      destPath,
-      stat.size,
-      metadata.coverPath || '',
-      input.source || 'gutenberg',
-      input.externalId || '',
-      enriched ? 1 : 0,
-    ]
-  );
-
-  return {
-    id: result.insertId,
-    title: metadata.title,
-    author: metadata.author,
-    genre: metadata.genre,
-  };
 }

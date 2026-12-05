@@ -31,6 +31,7 @@ module.exports = {
       exec_mode: 'fork',
       autorestart: true,
       watch: false,
+      merge_logs: true,
       max_memory_restart: '512M',
       env: envConfig,
     },

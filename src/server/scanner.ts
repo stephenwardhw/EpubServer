@@ -1,8 +1,14 @@
 import fs from 'fs';
 import path from 'path';
-import { config, isPathInside } from './config.ts';
+import {
+  config,
+  isPathInside,
+  pruneEmptySubdirs,
+  resolveCatalogueDestination,
+} from './config.ts';
 import { dbAll, dbGet, dbRun, getSetting } from './db.ts';
 import { sanitizeFilename } from './internetBooks.ts';
+import { logError, logInfo, logWarn } from './logger.ts';
 import {
   enrichMetadataOnline,
   extractLocalEpubMetadata,
@@ -21,16 +27,17 @@ export interface ScanResult {
   summary: string;
 }
 
-function collectBookFiles(dir: string): string[] {
+export function collectBookFiles(dir: string, baseRoot: string): string[] {
   const results: string[] = [];
   if (!fs.existsSync(dir)) return results;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
     const full = path.resolve(dir, entry.name);
-    if (!isPathInside(config.watchDir, full)) continue;
+    if (!isPathInside(baseRoot, full)) continue;
     if (entry.isDirectory()) {
-      results.push(...collectBookFiles(full));
+      results.push(...collectBookFiles(full, baseRoot));
     } else if (entry.isFile()) {
+      if (entry.name.startsWith('.tmp-')) continue;
       const ext = path.extname(entry.name).toLowerCase();
       if (ext === '.epub' || ext === '.pdf') {
         results.push(full);
@@ -41,6 +48,7 @@ function collectBookFiles(dir: string): string[] {
 }
 
 function moveFileSafe(src: string, dest: string): void {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
   try {
     fs.renameSync(src, dest);
   } catch {
@@ -55,6 +63,7 @@ function formatSqlDate(date: Date): string {
 
 export async function scanInboxDirectory(): Promise<ScanResult> {
   if (scanInProgress) {
+    logWarn('scanner', 'Scan requested while another scan is already running.');
     return {
       startedAt: new Date().toISOString(),
       finishedAt: new Date().toISOString(),
@@ -67,17 +76,26 @@ export async function scanInboxDirectory(): Promise<ScanResult> {
 
   scanInProgress = true;
   const started = new Date();
+  const startMs = Date.now();
   let filesFound = 0;
   let filesImported = 0;
   let filesFailed = 0;
   const importedTitles: string[] = [];
 
-  try {
-    const inboxFiles = collectBookFiles(config.watchDir);
-    filesFound = inboxFiles.length;
+  logInfo('scanner', `Starting recursive inbox scan in ${config.watchDir}`);
 
-    for (const srcPath of inboxFiles) {
+  try {
+    const inboxFiles = collectBookFiles(config.watchDir, config.watchDir);
+    filesFound = inboxFiles.length;
+    logInfo('scanner', `Discovered ${filesFound} book file(s) recursively in inbox.`);
+
+    for (let i = 0; i < inboxFiles.length; i++) {
+      const srcPath = inboxFiles[i];
+      const relSrc = path.relative(config.watchDir, srcPath);
+      const progressTag = `[${i + 1}/${filesFound}]`;
+
       try {
+        logInfo('scanner', `${progressTag} Inspecting inbox file: ${relSrc}`);
         const ext = path.extname(srcPath).toLowerCase();
         const format = ext === '.pdf' ? 'pdf' : 'epub';
 
@@ -89,12 +107,14 @@ export async function scanInboxDirectory(): Promise<ScanResult> {
         const { metadata, enriched } = await enrichMetadataOnline(localMeta);
 
         const destFilename = sanitizeFilename(metadata.title || path.basename(srcPath, ext), ext);
-        const destPath = path.resolve(config.libraryDir, destFilename);
-        if (!isPathInside(config.libraryDir, destPath)) {
-          filesFailed++;
-          continue;
-        }
+        const destPath = resolveCatalogueDestination({
+          genre: metadata.genre,
+          author: metadata.author,
+          filename: destFilename,
+        });
+        const relDest = path.relative(config.libraryDir, destPath);
 
+        logInfo('scanner', `${progressTag} Moving "${relSrc}" -> "${relDest}"`);
         moveFileSafe(srcPath, destPath);
         const stat = fs.statSync(destPath);
 
@@ -126,23 +146,38 @@ export async function scanInboxDirectory(): Promise<ScanResult> {
 
         filesImported++;
         importedTitles.push(metadata.title);
-      } catch {
+        logInfo('scanner', `${progressTag} Imported "${metadata.title}" by ${metadata.author} (${metadata.genre})`);
+      } catch (err) {
         filesFailed++;
+        logError('scanner', `${progressTag} Failed importing "${relSrc}"`, err);
       }
     }
 
-    // Also reconcile any manually placed files in library/catalogue not yet indexed in DB
-    if (fs.existsSync(config.libraryDir)) {
-      const catEntries = fs.readdirSync(config.libraryDir, { withFileTypes: true });
-      for (const entry of catEntries) {
-        if (!entry.isFile()) continue;
-        const ext = path.extname(entry.name).toLowerCase();
-        if (ext !== '.epub' && ext !== '.pdf') continue;
-        const full = path.resolve(config.libraryDir, entry.name);
-        if (!isPathInside(config.libraryDir, full)) continue;
+    // Remove empty subdirectories left behind inside watchDir after moving files out
+    if (filesFound > 0) {
+      pruneEmptySubdirs(config.watchDir, config.watchDir);
+      logInfo('scanner', 'Cleaned up empty subdirectories inside inbox.');
+    }
 
-        const existing = await dbGet<{ id: number }>('SELECT id FROM books WHERE file_path = ?', [full]);
-        if (!existing) {
+    // Recursively reconcile any manually placed files in library/catalogue subfolders not yet indexed in DB
+    const catalogueFiles = collectBookFiles(config.libraryDir, config.libraryDir);
+    const unindexedFiles: string[] = [];
+    for (const full of catalogueFiles) {
+      const existing = await dbGet<{ id: number }>('SELECT id FROM books WHERE file_path = ?', [full]);
+      if (!existing) {
+        unindexedFiles.push(full);
+      }
+    }
+
+    if (unindexedFiles.length > 0) {
+      logInfo('scanner', `Reconciling ${unindexedFiles.length} unindexed file(s) found recursively in catalogue.`);
+      for (let i = 0; i < unindexedFiles.length; i++) {
+        const full = unindexedFiles[i];
+        const relPath = path.relative(config.libraryDir, full);
+        const tag = `[reconcile ${i + 1}/${unindexedFiles.length}]`;
+        try {
+          logInfo('scanner', `${tag} Indexing ${relPath}`);
+          const ext = path.extname(full).toLowerCase();
           const format = ext === '.pdf' ? 'pdf' : 'epub';
           const localMeta =
             format === 'pdf'
@@ -165,7 +200,7 @@ export async function scanInboxDirectory(): Promise<ScanResult> {
               metadata.isbn,
               metadata.publishedYear,
               format,
-              entry.name,
+              path.basename(full),
               full,
               stat.size,
               metadata.coverPath,
@@ -175,19 +210,29 @@ export async function scanInboxDirectory(): Promise<ScanResult> {
           );
           filesImported++;
           importedTitles.push(metadata.title);
+          logInfo('scanner', `${tag} Indexed "${metadata.title}"`);
+        } catch (err) {
+          filesFailed++;
+          logError('scanner', `${tag} Failed indexing "${relPath}"`, err);
         }
       }
     }
 
     const finished = new Date();
+    const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(2);
     const summary =
       filesImported > 0
         ? `Imported ${filesImported} book(s): ${importedTitles.slice(0, 5).join(', ')}${importedTitles.length > 5 ? '...' : ''}`
-        : 'Inbox directory checked. No new books waiting.';
+        : 'Inbox directory checked recursively. No new books waiting.';
 
     await dbRun(
       'INSERT INTO scan_logs (started_at, finished_at, files_found, files_imported, files_failed, summary) VALUES (?, ?, ?, ?, ?, ?)',
       [formatSqlDate(started), formatSqlDate(finished), filesFound, filesImported, filesFailed, summary]
+    );
+
+    logInfo(
+      'scanner',
+      `Scan completed in ${elapsedSec}s (found=${filesFound}, imported=${filesImported}, failed=${filesFailed}).`
     );
 
     return {
@@ -232,7 +277,10 @@ export function scheduleScanner(minutes: number): void {
     scannerTimer = null;
   }
   const safeMinutes = Math.max(1, Math.min(1440, minutes));
+  logInfo('scanner', `Periodic recursive inbox scanner scheduled every ${safeMinutes} minute(s).`);
   scannerTimer = setInterval(() => {
-    scanInboxDirectory().catch(() => {});
+    scanInboxDirectory().catch((err) => {
+      logError('scanner', 'Scheduled scan encountered an error', err);
+    });
   }, safeMinutes * 60 * 1000);
 }

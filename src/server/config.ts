@@ -82,3 +82,53 @@ export function isPathInside(baseDir: string, targetPath: string): boolean {
   const resolvedTarget = path.resolve(targetPath);
   return resolvedTarget.startsWith(resolvedBase + path.sep);
 }
+
+export function sanitizeFolderSegment(raw: string | undefined, fallback: string): string {
+  const cleaned = String(raw || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\.{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 64);
+  return cleaned || fallback;
+}
+
+export function resolveCatalogueDestination(input: {
+  genre?: string;
+  author?: string;
+  filename: string;
+}): string {
+  const genreFolder = sanitizeFolderSegment(input.genre, 'Uncategorized');
+  const authorFolder = sanitizeFolderSegment(input.author, 'Unknown Author');
+  const safeFilename = path.basename(input.filename);
+  const destDir = path.resolve(config.libraryDir, genreFolder, authorFolder);
+  const destPath = path.resolve(destDir, safeFilename);
+  if (!isPathInside(config.libraryDir, destPath)) {
+    throw new Error('Resolved catalogue destination escapes library root');
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  return destPath;
+}
+
+export function pruneEmptySubdirs(dir: string, rootDir: string): void {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedDir = path.resolve(dir);
+  if (!fs.existsSync(resolvedDir)) return;
+  if (resolvedDir !== resolvedRoot && !isPathInside(resolvedRoot, resolvedDir)) return;
+
+  const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      pruneEmptySubdirs(path.resolve(resolvedDir, entry.name), resolvedRoot);
+    }
+  }
+
+  if (resolvedDir !== resolvedRoot) {
+    const remaining = fs.readdirSync(resolvedDir);
+    if (remaining.length === 0) {
+      fs.rmdirSync(resolvedDir);
+    }
+  }
+}
+

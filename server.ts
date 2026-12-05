@@ -11,12 +11,25 @@ import {
   requireAuth,
   verifyPassword,
 } from './src/server/auth.ts';
-import { config, ensureDirectories, isPathInside } from './src/server/config.ts';
+import {
+  config,
+  ensureDirectories,
+  isPathInside,
+  pruneEmptySubdirs,
+  resolveCatalogueDestination,
+} from './src/server/config.ts';
 import { dbAll, dbGet, dbRun, dbStatus, getSetting, initDatabase, setSetting } from './src/server/db.ts';
 import { downloadFreeBookToCatalogue, sanitizeFilename, searchFreeInternetBooks } from './src/server/internetBooks.ts';
+import { logError, logInfo } from './src/server/logger.ts';
 import { enrichMetadataOnline, extractLocalEpubMetadata, extractLocalPdfMetadata } from './src/server/metadata.ts';
 import { createOpdsRouter } from './src/server/opds.ts';
-import { getRecentScanLogs, scanInboxDirectory, scheduleScanner, startPeriodicScanner } from './src/server/scanner.ts';
+import {
+  collectBookFiles,
+  getRecentScanLogs,
+  scanInboxDirectory,
+  scheduleScanner,
+  startPeriodicScanner,
+} from './src/server/scanner.ts';
 import { seedStarterCollectionIfEmpty } from './src/server/seed.ts';
 import { getVpnStatus, requireAdminVpn } from './src/server/vpnGuard.ts';
 
@@ -437,12 +450,9 @@ async function startServer() {
     const intervalSetting = await getSetting('scan_interval_minutes');
     const scanIntervalMinutes = Number(intervalSetting || config.scanIntervalMinutes);
 
-    let inboxPendingCount = 0;
-    if (fs.existsSync(config.watchDir)) {
-      inboxPendingCount = fs
-        .readdirSync(config.watchDir)
-        .filter((f) => f.toLowerCase().endsWith('.epub') || f.toLowerCase().endsWith('.pdf')).length;
-    }
+    const inboxPendingCount = fs.existsSync(config.watchDir)
+      ? collectBookFiles(config.watchDir, config.watchDir).length
+      : 0;
 
     res.json({
       buildVersion: config.buildVersion,
@@ -552,8 +562,10 @@ async function startServer() {
 
     if (fs.existsSync(existing.file_path) && isPathInside(config.libraryDir, existing.file_path)) {
       fs.unlinkSync(existing.file_path);
+      pruneEmptySubdirs(path.dirname(existing.file_path), config.libraryDir);
     }
     await dbRun('DELETE FROM books WHERE id = ?', [id]);
+    logInfo('catalogue', `Deleted book "${existing.title}" (id=${id}) from library.`);
     res.json({ ok: true });
   });
 
@@ -589,17 +601,26 @@ async function startServer() {
       return;
     }
 
-    const catDest = path.resolve(config.libraryDir, filename);
-    if (!isPathInside(config.libraryDir, catDest)) {
+    const tempPath = path.resolve(config.libraryDir, `.tmp-${filename}`);
+    if (!isPathInside(config.libraryDir, tempPath)) {
       res.status(400).json({ error: 'Invalid target path' });
       return;
     }
-    fs.writeFileSync(catDest, req.file.buffer);
+    logInfo('upload', `Processing uploaded file "${original}" (${(req.file.size / 1024).toFixed(1)} KB)...`);
+    fs.writeFileSync(tempPath, req.file.buffer);
 
     const format = ext === '.pdf' ? 'pdf' : 'epub';
     const localMeta =
-      format === 'pdf' ? await extractLocalPdfMetadata(catDest) : await extractLocalEpubMetadata(catDest);
+      format === 'pdf' ? await extractLocalPdfMetadata(tempPath) : await extractLocalEpubMetadata(tempPath);
     const { metadata, enriched } = await enrichMetadataOnline(localMeta);
+
+    const catDest = resolveCatalogueDestination({
+      genre: metadata.genre,
+      author: metadata.author,
+      filename,
+    });
+    fs.renameSync(tempPath, catDest);
+    logInfo('upload', `Stored "${metadata.title}" at ${path.relative(config.libraryDir, catDest)}`);
 
     const inserted = await dbRun(
       `INSERT INTO books (
@@ -673,16 +694,19 @@ async function startServer() {
     );
 
     const filename = sanitizeFilename('marcus-aurelius-meditations', '.epub');
-    const inboxDest = path.resolve(config.watchDir, filename);
+    const nestedDir = path.resolve(config.watchDir, 'incoming-drop');
+    const inboxDest = path.resolve(nestedDir, filename);
     if (!isPathInside(config.watchDir, inboxDest)) {
       res.status(500).json({ error: 'Invalid watch path' });
       return;
     }
+    fs.mkdirSync(nestedDir, { recursive: true });
     const buf = await zip.generateAsync({ type: 'nodebuffer' });
     fs.writeFileSync(inboxDest, buf);
+    logInfo('scanner', `Placed sample EPUB into nested inbox folder: incoming-drop/${filename}`);
     res.status(201).json({
       filename,
-      message: 'Placed Meditations (Marcus Aurelius) into watch inbox.',
+      message: 'Placed Meditations (Marcus Aurelius) into nested inbox subfolder.',
     });
   });
 
@@ -880,12 +904,15 @@ async function startServer() {
   }
 
   app.listen(config.port, '0.0.0.0', () => {
-    console.log(`Folio Book Server v${config.buildVersion} listening on http://0.0.0.0:${config.port}`);
-    console.log(`Database driver: ${dbStatus.activeClient}${dbStatus.fallbackReason ? ` (${dbStatus.fallbackReason})` : ''}`);
+    logInfo('server', `Folio Book Server v${config.buildVersion} listening on http://0.0.0.0:${config.port}`);
+    logInfo(
+      'database',
+      `Active driver: ${dbStatus.activeClient}${dbStatus.fallbackReason ? ` (${dbStatus.fallbackReason})` : ''}`
+    );
   });
 }
 
 startServer().catch((err) => {
-  console.error('Fatal startup error:', err);
+  logError('server', 'Fatal startup error', err);
   process.exit(1);
 });

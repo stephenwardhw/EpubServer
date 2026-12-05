@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import path from 'path';
 import { PDFDocument } from 'pdf-lib';
 import { config, isPathInside } from './config.ts';
+import { logInfo, logWarn } from './logger.ts';
 
 export interface ExtractedMetadata {
   title: string;
@@ -280,6 +281,8 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
   const updated: ExtractedMetadata = { ...current };
   let enriched = false;
 
+  logInfo('metadata', `Enriching metadata online for "${current.title}" (author="${current.author}", genre="${current.genre}")`);
+
   try {
     const queryParams = new URLSearchParams({
       title: current.title,
@@ -333,8 +336,8 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
         }
       }
     }
-  } catch {
-    // Network unavailable or timeout; continue gracefully
+  } catch (err) {
+    logWarn('metadata', `Open Library lookup skipped for "${current.title}": ${err instanceof Error ? err.message : 'network unavailable'}`);
   }
 
   // Secondary check on Gutendex if still missing genre/author
@@ -374,10 +377,14 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
           }
         }
       }
-    } catch {
-      // Ignore network errors
+    } catch (err) {
+      logWarn('metadata', `Gutendex lookup skipped for "${current.title}": ${err instanceof Error ? err.message : 'network unavailable'}`);
     }
   }
 
+  logInfo(
+    'metadata',
+    `Completed metadata resolution for "${updated.title}": author="${updated.author}", genre="${updated.genre}", enriched=${enriched}`
+  );
   return { metadata: updated, enriched };
 }
