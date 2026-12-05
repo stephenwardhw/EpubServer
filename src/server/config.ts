@@ -28,9 +28,11 @@ function resolveProjectPath(envValue: string | undefined, fallbackRelative: stri
 
 const defaultCidrs = '127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10';
 
+const parsedPort = Number(process.env.PORT);
+
 export const config = {
   rootDir,
-  port: Number(process.env.PORT || 3000),
+  port: Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 3000,
   buildVersion:
     process.env.BUILD_VERSION && /^\d+\.\d+\.\d+$/.test(process.env.BUILD_VERSION.trim())
       ? process.env.BUILD_VERSION.trim()
