@@ -1,3 +1,4 @@
+import fs from 'fs';
 import mysql from 'mysql2/promise';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from './config.ts';
@@ -22,16 +23,42 @@ export const dbStatus: DbStatus = {
   database: config.mysql.database,
 };
 
+function buildMysqlConnectionOptions(database?: string): mysql.PoolOptions {
+  const opts: mysql.PoolOptions = {
+    host: config.mysql.host,
+    port: config.mysql.port,
+    user: config.mysql.user,
+    password: config.mysql.password,
+    connectTimeout: 3000,
+  };
+
+  if (database) {
+    opts.database = database;
+  }
+
+  if (config.mysql.ssl) {
+    const sslOpts: { rejectUnauthorized: boolean; ca?: string } = {
+      rejectUnauthorized: config.mysql.sslRejectUnauthorized,
+    };
+    if (config.mysql.sslCaPath && fs.existsSync(config.mysql.sslCaPath)) {
+      sslOpts.ca = fs.readFileSync(config.mysql.sslCaPath, 'utf-8');
+    }
+    opts.ssl = sslOpts;
+  }
+
+  if (config.mysql.serverPublicKeyPath && fs.existsSync(config.mysql.serverPublicKeyPath)) {
+    (opts as Record<string, unknown>).serverPublicKey = fs.readFileSync(config.mysql.serverPublicKeyPath, 'utf-8');
+  } else if (config.mysql.allowPublicKeyRetrieval) {
+    (opts as Record<string, unknown>).allowPublicKeyRetrieval = true;
+  }
+
+  return opts;
+}
+
 async function initMysql(): Promise<boolean> {
   try {
     // First connect without database to ensure database exists if permitted
-    const bootstrapConn = await mysql.createConnection({
-      host: config.mysql.host,
-      port: config.mysql.port,
-      user: config.mysql.user,
-      password: config.mysql.password,
-      connectTimeout: 2500,
-    });
+    const bootstrapConn = await mysql.createConnection(buildMysqlConnectionOptions());
     const safeDbName = config.mysql.database.replace(/[^a-zA-Z0-9_]/g, '');
     if (safeDbName) {
       await bootstrapConn.query(`CREATE DATABASE IF NOT EXISTS \`${safeDbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
@@ -39,14 +66,9 @@ async function initMysql(): Promise<boolean> {
     await bootstrapConn.end();
 
     mysqlPool = mysql.createPool({
-      host: config.mysql.host,
-      port: config.mysql.port,
-      user: config.mysql.user,
-      password: config.mysql.password,
-      database: safeDbName || config.mysql.database,
+      ...buildMysqlConnectionOptions(safeDbName || config.mysql.database),
       waitForConnections: true,
       connectionLimit: 10,
-      connectTimeout: 3000,
     });
 
     await mysqlPool.query('SELECT 1');

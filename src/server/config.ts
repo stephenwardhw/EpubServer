@@ -44,6 +44,13 @@ export const config = {
     user: process.env.DB_USER || 'folio',
     password: process.env.DB_PASSWORD || '',
     database: process.env.DB_NAME || 'folio_library',
+    ssl: process.env.DB_SSL === 'true',
+    sslRejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false',
+    sslCaPath: process.env.DB_SSL_CA_PATH ? resolveProjectPath(process.env.DB_SSL_CA_PATH, '') : '',
+    serverPublicKeyPath: process.env.DB_SERVER_PUBLIC_KEY_PATH
+      ? resolveProjectPath(process.env.DB_SERVER_PUBLIC_KEY_PATH, '')
+      : '',
+    allowPublicKeyRetrieval: process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL === 'true',
   },
   sqlitePath: resolveProjectPath(process.env.SQLITE_PATH, './data/library.db'),
   libraryDir: resolveProjectPath(process.env.LIBRARY_DIR, './library/catalogue'),
