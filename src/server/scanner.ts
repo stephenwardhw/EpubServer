@@ -1,4 +1,6 @@
+import esbuild from 'esbuild';
 import fs from 'fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import path from 'path';
 import { config, isPathInside } from './config.ts';
@@ -151,12 +153,30 @@ function enqueueDbTask(fn: () => Promise<void>): Promise<void> {
   return dbWriteQueue;
 }
 
+function compileWorkerEntry(): URL {
+  const workerTsPath = fileURLToPath(new URL('./scannerWorker.ts', import.meta.url));
+  const outDir = path.dirname(config.sqlitePath);
+  const compiledPath = path.resolve(outDir, 'scannerWorker.mjs');
+  fs.mkdirSync(outDir, { recursive: true });
+
+  esbuild.buildSync({
+    entryPoints: [workerTsPath],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    packages: 'external',
+    outfile: compiledPath,
+  });
+
+  return pathToFileURL(compiledPath);
+}
+
 function ensureWorkerSpawned(): Worker {
   if (workerInstance) return workerInstance;
 
-  const workerUrl = new URL('./scannerWorker.ts', import.meta.url);
+  const workerUrl = compileWorkerEntry();
   const worker = new Worker(workerUrl, {
-    execArgv: ['--import', 'tsx'],
+    execArgv: [],
   });
 
   state.threadId = worker.threadId;
