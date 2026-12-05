@@ -268,8 +268,10 @@ function ensureWorkerSpawned(): Worker {
           state.nextScheduledRunAt = new Date(Date.now() + state.scanIntervalMinutes * 60 * 1000).toISOString();
         }
         recordEvent(
-          'info',
-          `Scan pass finished in ${msg.elapsedSec}s (found=${msg.filesFound}, imported=${msg.filesImported}, failed=${msg.filesFailed}).`
+          msg.filesFailed > 0 ? 'warn' : 'info',
+          msg.filesFailed > 0
+            ? `Scan pass finished in ${msg.elapsedSec}s (${msg.filesFound} found, ${msg.filesImported} imported, ${msg.filesFailed} unprocessable).`
+            : `Scan pass finished in ${msg.elapsedSec}s (${msg.filesFound} found, ${msg.filesImported} imported).`
         );
       });
     }

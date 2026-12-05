@@ -23,7 +23,13 @@ export default function App() {
   const [activeBook, setActiveBook] = useState<Book | null>(null);
   const [showOpdsModal, setShowOpdsModal] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'setup-admin' | null>(null);
+  const [authReason, setAuthReason] = useState<string>('');
   const [refreshSignal, setRefreshSignal] = useState(0);
+
+  const openAuthModal = (mode?: 'login' | 'register' | 'setup-admin', reason = '') => {
+    setAuthReason(reason);
+    setAuthModalMode(mode || (hasAdmin ? 'login' : 'setup-admin'));
+  };
 
   const refreshMetaAndAuth = useCallback(async () => {
     try {
@@ -83,7 +89,7 @@ export default function App() {
         onNavigate={navigate}
         onScrollToSection={scrollToSection}
         onOpenOpds={() => setShowOpdsModal(true)}
-        onOpenAuth={() => setAuthModalMode(hasAdmin ? 'login' : 'setup-admin')}
+        onOpenAuth={() => openAuthModal()}
         onSignOut={handleSignOut}
         user={user}
       />
@@ -94,7 +100,7 @@ export default function App() {
           hasAdmin={hasAdmin}
           buildVersion={meta?.buildVersion || '1.2.0'}
           onBackToLibrary={() => navigate('library')}
-          onOpenAuth={(mode) => setAuthModalMode(mode || (hasAdmin ? 'login' : 'setup-admin'))}
+          onOpenAuth={(mode) => openAuthModal(mode)}
           onCatalogChanged={() => setRefreshSignal((s) => s + 1)}
         />
       ) : (
@@ -103,9 +109,18 @@ export default function App() {
           user={user}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
-          onReadBook={(book) => setActiveBook(book)}
+          onReadBook={(book) => {
+            if (meta && !meta.inLocalVpn && !user) {
+              openAuthModal(
+                hasAdmin ? 'login' : 'setup-admin',
+                'Sign in with a Reader account to download or read books outside the local VPN.'
+              );
+              return;
+            }
+            setActiveBook(book);
+          }}
           onOpenOpds={() => setShowOpdsModal(true)}
-          onOpenAuth={() => setAuthModalMode(hasAdmin ? 'login' : 'setup-admin')}
+          onOpenAuth={(reason) => openAuthModal(hasAdmin ? 'login' : 'setup-admin', reason)}
           refreshSignal={refreshSignal}
         />
       )}
@@ -132,13 +147,18 @@ export default function App() {
         <AuthModal
           hasAdmin={hasAdmin}
           initialMode={authModalMode}
+          reason={authReason}
           onSuccess={(loggedUser) => {
             setUser(loggedUser);
             setHasAdmin(true);
+            setAuthReason('');
             setAuthModalMode(null);
             setRefreshSignal((s) => s + 1);
           }}
-          onClose={() => setAuthModalMode(null)}
+          onClose={() => {
+            setAuthReason('');
+            setAuthModalMode(null);
+          }}
         />
       )}
     </div>

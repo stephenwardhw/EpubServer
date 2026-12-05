@@ -43,6 +43,7 @@ export interface ServerMeta {
   opdsUrl: string;
   openSearchUrl: string;
   vpnEligible: boolean;
+  inLocalVpn: boolean;
 }
 
 export interface ScanLog {

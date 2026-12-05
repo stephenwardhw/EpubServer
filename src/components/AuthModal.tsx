@@ -6,11 +6,12 @@ import type { User } from '../types';
 interface AuthModalProps {
   hasAdmin: boolean;
   initialMode?: 'login' | 'register' | 'setup-admin';
+  reason?: string;
   onSuccess: (user: User) => void;
   onClose: () => void;
 }
 
-export function AuthModal({ hasAdmin, initialMode, onSuccess, onClose }: AuthModalProps) {
+export function AuthModal({ hasAdmin, initialMode, reason, onSuccess, onClose }: AuthModalProps) {
   const defaultMode = !hasAdmin ? 'setup-admin' : initialMode || 'login';
   const [mode, setMode] = useState<'login' | 'register' | 'setup-admin'>(defaultMode);
   const [username, setUsername] = useState('');
@@ -66,12 +67,16 @@ export function AuthModal({ hasAdmin, initialMode, onSuccess, onClose }: AuthMod
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          {mode === 'setup-admin' && (
+          {mode === 'setup-admin' ? (
             <p className="text-xs leading-relaxed text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-lg p-3">
               No administrator account has been claimed yet. Create the primary Administrator credentials to secure
               the Admin Console and manage Reader accounts.
             </p>
-          )}
+          ) : reason ? (
+            <p className="text-xs leading-relaxed text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-lg p-3">
+              {reason}
+            </p>
+          ) : null}
 
           {hasAdmin && (
             <div className="flex items-center gap-1 p-1 bg-stone-100 dark:bg-stone-900 rounded-lg text-xs">

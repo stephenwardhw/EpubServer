@@ -104,6 +104,19 @@ export async function fetchBooks(filters: {
   return apiRequest(`/api/books${qs ? `?${qs}` : ''}`);
 }
 
+async function parseBinaryError(resp: Response, fallback: string): Promise<Error & { status?: number }> {
+  let msg = `${fallback} (${resp.status})`;
+  try {
+    const data = (await resp.json()) as { error?: string };
+    if (data?.error) msg = data.error;
+  } catch {
+    // Keep status fallback message
+  }
+  const err = new Error(msg) as Error & { status?: number };
+  err.status = resp.status;
+  return err;
+}
+
 export async function fetchBookBinary(bookId: number): Promise<ArrayBuffer> {
   const headers = new Headers();
   if (authToken) {
@@ -111,7 +124,7 @@ export async function fetchBookBinary(bookId: number): Promise<ArrayBuffer> {
   }
   const resp = await fetch(`/api/books/${bookId}/content`, { headers });
   if (!resp.ok) {
-    throw new Error(`Unable to load book content (${resp.status})`);
+    throw await parseBinaryError(resp, 'Unable to load book content');
   }
   return resp.arrayBuffer();
 }
@@ -140,7 +153,7 @@ export async function downloadBookFile(book: Book): Promise<void> {
   }
   const resp = await fetch(`/api/books/${book.id}/content?download=1`, { headers });
   if (!resp.ok) {
-    throw new Error(`Unable to download book (${resp.status})`);
+    throw await parseBinaryError(resp, 'Unable to download book');
   }
   const blob = await resp.blob();
   const url = URL.createObjectURL(blob);

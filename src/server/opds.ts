@@ -7,6 +7,7 @@ import {
   isPathInside,
 } from './config.ts';
 import { dbAll, dbGet } from './db.ts';
+import { getVpnStatus } from './vpnGuard.ts';
 
 interface OpdsBookRow {
   id: number;
@@ -312,6 +313,15 @@ export function createOpdsRouter(): express.Router {
   });
 
   router.get('/download/:id', async (req, res) => {
+    if (!req.user) {
+      const vpn = await getVpnStatus(req);
+      if (!vpn.matchesVpnCidr) {
+        res.setHeader('WWW-Authenticate', 'Basic realm="Folio OPDS Library"');
+        res.status(401).send('Reader sign-in required to download books outside the local VPN.');
+        return;
+      }
+    }
+
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       res.status(400).send('Invalid book ID');

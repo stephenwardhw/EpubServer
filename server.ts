@@ -133,6 +133,7 @@ async function startServer() {
       opdsUrl: `${baseUrl}/opds`,
       openSearchUrl: `${baseUrl}/opds/search.xml`,
       vpnEligible: !vpn.strictMode || vpn.matchesVpnCidr,
+      inLocalVpn: vpn.matchesVpnCidr,
     });
   });
 
@@ -392,6 +393,17 @@ async function startServer() {
   });
 
   app.get('/api/books/:id/content', requireCatalogAccess, async (req, res) => {
+    if (!req.user) {
+      const vpn = await getVpnStatus(req);
+      if (!vpn.matchesVpnCidr) {
+        res.status(401).json({
+          error: 'Reader sign-in required to download books outside the local VPN.',
+          requiresReaderAuth: true,
+        });
+        return;
+      }
+    }
+
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       res.status(400).json({ error: 'Invalid book ID' });

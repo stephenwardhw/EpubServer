@@ -1,4 +1,4 @@
-import { BookOpen, Download, Moon, Search, Smartphone, Sun, X } from 'lucide-react';
+import { BookOpen, Download, Lock, Moon, Search, Smartphone, Sun, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { downloadBookFile, fetchBooks } from '../api';
 import type { Book, FacetItem, ServerMeta, User } from '../types';
@@ -11,7 +11,7 @@ interface PublicLibraryProps {
   onToggleDarkMode: () => void;
   onReadBook: (book: Book) => void;
   onOpenOpds: () => void;
-  onOpenAuth: () => void;
+  onOpenAuth: (reason?: string) => void;
   refreshSignal: number;
 }
 
@@ -82,6 +82,30 @@ export function PublicLibrary({
   }, [query, selectedGenre, selectedAuthor, selectedFormat, user?.id, refreshSignal]);
 
   const featuredBook = books[0] || null;
+  const requiresReaderAuthForDownload = Boolean(meta && !meta.inLocalVpn && !user);
+
+  const handleDownload = async (book: Book) => {
+    if (requiresReaderAuthForDownload) {
+      setSelectedBook(null);
+      onOpenAuth('Sign in with a Reader account to download books outside the local VPN.');
+      return;
+    }
+    try {
+      await downloadBookFile(book);
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401) {
+        setSelectedBook(null);
+        onOpenAuth(
+          err instanceof Error
+            ? err.message
+            : 'Sign in with a Reader account to download books outside the local VPN.'
+        );
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Unable to download book.');
+    }
+  };
 
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col">
@@ -234,7 +258,7 @@ export function PublicLibrary({
               </p>
               <button
                 type="button"
-                onClick={onOpenAuth}
+                onClick={() => onOpenAuth()}
                 className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] cursor-pointer"
               >
                 Sign In to Browse
@@ -329,12 +353,20 @@ export function PublicLibrary({
                     </button>
                     <button
                       type="button"
-                      onClick={() => downloadBookFile(book)}
-                      title="Download file to device"
+                      onClick={() => handleDownload(book)}
+                      title={
+                        requiresReaderAuthForDownload
+                          ? 'Reader sign-in required outside local VPN'
+                          : 'Download file to device'
+                      }
                       className="text-xs text-stone-500 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      Download
+                      {requiresReaderAuthForDownload ? (
+                        <Lock className="w-3.5 h-3.5" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      {requiresReaderAuthForDownload ? 'Sign in to Download' : 'Download'}
                     </button>
                   </div>
                 </article>
@@ -414,11 +446,17 @@ export function PublicLibrary({
                   </button>
                   <button
                     type="button"
-                    onClick={() => downloadBookFile(selectedBook)}
+                    onClick={() => handleDownload(selectedBook)}
                     className="px-4 py-2.5 text-sm font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-2 cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
-                    Download {selectedBook.format.toUpperCase()}
+                    {requiresReaderAuthForDownload ? (
+                      <Lock className="w-4 h-4" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
+                    {requiresReaderAuthForDownload
+                      ? 'Sign in to Download'
+                      : `Download ${selectedBook.format.toUpperCase()}`}
                   </button>
                 </div>
               </div>
