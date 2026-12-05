@@ -1,5 +1,6 @@
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import multer from 'multer';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -97,6 +98,7 @@ async function startServer() {
   await startPeriodicScanner();
 
   const app = express();
+  const httpServer = http.createServer(app);
   if (config.trustProxy) {
     app.set('trust proxy', true);
   }
@@ -924,7 +926,10 @@ async function startServer() {
   // Vite / Static Frontend Hosting
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -936,7 +941,7 @@ async function startServer() {
     });
   }
 
-  app.listen(config.port, '0.0.0.0', () => {
+  httpServer.listen(config.port, '0.0.0.0', () => {
     logInfo('server', `Folio Book Server v${config.buildVersion} listening on http://0.0.0.0:${config.port}`);
     logInfo(
       'database',
