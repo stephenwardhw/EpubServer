@@ -1,6 +1,6 @@
 import { CheckCircle2, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { fetchAuthStatus, fetchServerMeta, setAuthToken, verifyEmailToken } from './api';
+import { fetchAuthStatus, fetchServerMeta, logoutAccount, verifyEmailToken } from './api';
 import { AdminConsole } from './components/AdminConsole';
 import { AudioPlayerModal } from './components/AudioPlayerModal';
 import { AuthModal } from './components/AuthModal';
@@ -120,8 +120,8 @@ export default function App() {
     }, 60);
   };
 
-  const handleSignOut = () => {
-    setAuthToken(null);
+  const handleSignOut = async () => {
+    await logoutAccount();
     setUser(null);
     if (route === 'admin') {
       navigate('library');
@@ -197,6 +197,7 @@ export default function App() {
       {activeBook && activeBook.format === 'epub' && (
         <EpubReaderModal
           book={activeBook}
+          isSignedIn={Boolean(user)}
           onClose={() => setActiveBook(null)}
           onProgressUpdated={() => setRefreshSignal((s) => s + 1)}
         />
@@ -205,6 +206,7 @@ export default function App() {
       {activeBook && activeBook.format === 'pdf' && (
         <PdfReaderModal
           book={activeBook}
+          isSignedIn={Boolean(user)}
           onClose={() => setActiveBook(null)}
           onProgressUpdated={() => setRefreshSignal((s) => s + 1)}
         />
@@ -213,6 +215,7 @@ export default function App() {
       {activeBook && isAudiobookFormat(activeBook.format) && (
         <AudioPlayerModal
           book={activeBook}
+          isSignedIn={Boolean(user)}
           onClose={() => setActiveBook(null)}
           onProgressUpdated={() => setRefreshSignal((s) => s + 1)}
         />

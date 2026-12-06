@@ -23,6 +23,7 @@ import { BookCover } from './BookCover';
 
 interface AudioPlayerModalProps {
   book: Book;
+  isSignedIn?: boolean;
   onClose: () => void;
   onProgressUpdated?: () => void;
 }
@@ -41,7 +42,7 @@ function formatClock(totalSeconds: number): string {
 
 const SPEED_OPTIONS = [0.8, 1, 1.25, 1.5, 1.75, 2] as const;
 
-export function AudioPlayerModal({ book, onClose, onProgressUpdated }: AudioPlayerModalProps) {
+export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgressUpdated }: AudioPlayerModalProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const restoredPositionRef = useRef(false);
   const lastSavedAtRef = useRef(0);
@@ -68,6 +69,7 @@ export function AudioPlayerModal({ book, onClose, onProgressUpdated }: AudioPlay
 
   const persistProgress = useCallback(
     (timeVal: number, durVal: number, force = false) => {
+      if (!isSignedIn) return;
       const now = Date.now();
       if (!force && now - lastSavedAtRef.current < 9000) return;
       if (!Number.isFinite(timeVal) || timeVal < 0) return;
@@ -78,7 +80,7 @@ export function AudioPlayerModal({ book, onClose, onProgressUpdated }: AudioPlay
         .then(() => onProgressUpdated?.())
         .catch(() => {});
     },
-    [book.id, onProgressUpdated]
+    [book.id, isSignedIn, onProgressUpdated]
   );
 
   useEffect(() => {

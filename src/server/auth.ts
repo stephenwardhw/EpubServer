@@ -98,6 +98,55 @@ export function verifySessionToken(token: string): TokenPayload | null {
   }
 }
 
+const SESSION_COOKIE_NAME = 'folio_session';
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return part.slice(eqIdx + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
+function isSecureRequest(req: Request): boolean {
+  const fwd = req.headers['x-forwarded-proto'];
+  if (typeof fwd === 'string' && fwd.split(',')[0].trim().toLowerCase() === 'https') {
+    return true;
+  }
+  return Boolean(req.secure);
+}
+
+export function setSessionCookie(req: Request, res: Response, token: string): void {
+  const secure = isSecureRequest(req);
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    path: '/',
+    maxAge: 1000 * 60 * 60 * 24 * 7,
+    sameSite: secure ? 'none' : 'lax',
+    secure,
+  });
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  const secure = isSecureRequest(req);
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    path: '/',
+    sameSite: secure ? 'none' : 'lax',
+    secure,
+  });
+}
+
 interface StreamTicketPayload {
   uid: number;
   bid: number;
@@ -178,12 +227,8 @@ async function resolveUserFromBasicAuth(authHeader: string): Promise<AuthUser | 
 
 export async function attachUserIfPresent(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
-  if (!authHeader) {
-    next();
-    return;
-  }
 
-  if (authHeader.startsWith('Bearer ')) {
+  if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
     const payload = verifySessionToken(token);
     if (payload) {
@@ -195,10 +240,30 @@ export async function attachUserIfPresent(req: Request, _res: Response, next: Ne
         req.user = user;
       }
     }
-  } else if (authHeader.startsWith('Basic ')) {
+    next();
+    return;
+  }
+
+  if (authHeader && authHeader.startsWith('Basic ')) {
     const user = await resolveUserFromBasicAuth(authHeader);
     if (user) {
       req.user = user;
+    }
+    next();
+    return;
+  }
+
+  const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    const payload = verifySessionToken(cookieToken);
+    if (payload) {
+      const user = await dbGet<AuthUser>(
+        'SELECT id, username, email, role, is_active, email_verified, created_at FROM users WHERE id = ? AND is_active = 1',
+        [payload.sub]
+      );
+      if (user) {
+        req.user = user;
+      }
     }
   }
 

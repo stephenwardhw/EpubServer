@@ -55,6 +55,7 @@ export interface Book {
   progress: {
     location: string;
     percentage: number;
+    updatedAt?: string;
   } | null;
 }
 

@@ -148,6 +148,15 @@ export async function loginAccount(input: {
   return res;
 }
 
+export async function logoutAccount(): Promise<void> {
+  setAuthToken(null);
+  try {
+    await apiRequest('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // Ignore network error on logout
+  }
+}
+
 export async function fetchBooks(filters: {
   q?: string;
   genre?: string;
@@ -244,11 +253,20 @@ export async function downloadBookFile(book: Book): Promise<void> {
 }
 
 export async function saveReadingProgress(bookId: number, location: string, percentage: number): Promise<void> {
-  if (!authToken) return;
-  await apiRequest(`/api/books/${bookId}/progress`, {
-    method: 'POST',
-    body: JSON.stringify({ location, percentage }),
-  });
+  try {
+    await apiRequest(`/api/books/${bookId}/progress`, {
+      method: 'POST',
+      body: JSON.stringify({ location, percentage }),
+    });
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 401) return;
+    throw err;
+  }
+}
+
+export async function clearReadingProgress(bookId: number): Promise<void> {
+  await apiRequest(`/api/books/${bookId}/progress`, { method: 'DELETE' });
 }
 
 // Admin API

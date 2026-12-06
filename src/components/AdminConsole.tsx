@@ -137,6 +137,9 @@ export function AdminConsole({
   });
   const [uploading, setUploading] = useState(false);
   const [enrichingId, setEnrichingId] = useState<number | null>(null);
+  const [inlineGenreEditingBookId, setInlineGenreEditingBookId] = useState<number | null>(null);
+  const [inlineGenreDraft, setInlineGenreDraft] = useState('');
+  const [savingGenreBookId, setSavingGenreBookId] = useState<number | null>(null);
 
   // Series management
   const [detectingSeries, setDetectingSeries] = useState(false);
@@ -402,6 +405,28 @@ export function AdminConsole({
       onCatalogChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update metadata');
+    }
+  };
+
+  const handleInlineGenreSave = async (bookId: number, nextGenreRaw: string) => {
+    const trimmed = nextGenreRaw.trim();
+    if (!trimmed) {
+      setError('Genre cannot be empty.');
+      return;
+    }
+    setSavingGenreBookId(bookId);
+    setError('');
+    try {
+      const res = await updateAdminBook(bookId, { genre: trimmed });
+      setBooks((prev) => prev.map((b) => (b.id === bookId ? { ...b, genre: res.book.genre } : b)));
+      setInlineGenreEditingBookId(null);
+      setInlineGenreDraft('');
+      showNotice(`Reassigned "${res.book.title}" to genre "${res.book.genre}".`);
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update genre');
+    } finally {
+      setSavingGenreBookId(null);
     }
   };
 
@@ -704,6 +729,9 @@ export function AdminConsole({
       }),
     }));
   const existingSeriesNames = groupedSeries.map((s) => s.name);
+  const existingGenres = Array.from(
+    new Set(books.map((b) => b.genre?.trim()).filter((g): g is string => Boolean(g)))
+  ).sort((a, b) => a.localeCompare(b));
   const unassignedBooks = books
     .filter((b) => !b.series?.trim())
     .sort((a, b) => a.title.localeCompare(b.title));
@@ -956,7 +984,81 @@ export function AdminConsole({
                             <span className="text-stone-400">—</span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-stone-600 dark:text-stone-300">{book.genre}</td>
+                        <td className="py-3 px-4 text-stone-600 dark:text-stone-300">
+                          {inlineGenreEditingBookId === book.id ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleInlineGenreSave(book.id, inlineGenreDraft);
+                              }}
+                              className="flex items-center gap-1.5 min-w-[11rem]"
+                            >
+                              <input
+                                type="text"
+                                list="existing-genres-list"
+                                autoFocus
+                                value={inlineGenreDraft}
+                                onChange={(e) => setInlineGenreDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setInlineGenreEditingBookId(null);
+                                    setInlineGenreDraft('');
+                                  }
+                                }}
+                                placeholder="New genre name..."
+                                aria-label={`New genre for ${book.title}`}
+                                disabled={savingGenreBookId === book.id}
+                                className="w-32 px-2 py-1 text-xs rounded border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+                              />
+                              <button
+                                type="submit"
+                                disabled={savingGenreBookId === book.id}
+                                title="Save genre"
+                                className="p-1 rounded bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 cursor-pointer shrink-0"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingGenreBookId === book.id}
+                                onClick={() => {
+                                  setInlineGenreEditingBookId(null);
+                                  setInlineGenreDraft('');
+                                }}
+                                title="Cancel"
+                                className="p-1 rounded border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </form>
+                          ) : (
+                            <select
+                              aria-label={`Genre for ${book.title}`}
+                              disabled={savingGenreBookId === book.id}
+                              value={book.genre}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === '__new__') {
+                                  setInlineGenreEditingBookId(book.id);
+                                  setInlineGenreDraft('');
+                                } else if (val !== book.genre) {
+                                  void handleInlineGenreSave(book.id, val);
+                                }
+                              }}
+                              className="max-w-[11rem] px-2 py-1 text-xs rounded border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-200 hover:border-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9A3412] disabled:opacity-50 cursor-pointer"
+                            >
+                              {Array.from(new Set([...existingGenres, book.genre].filter(Boolean)))
+                                .sort((a, b) => a.localeCompare(b))
+                                .map((genreOption) => (
+                                  <option key={genreOption} value={genreOption}>
+                                    {genreOption}
+                                  </option>
+                                ))}
+                              <option value="__new__">+ New genre…</option>
+                            </select>
+                          )}
+                        </td>
                         <td className="py-3 px-4 font-mono uppercase">
                           <span>{book.format}</span>
                           {book.durationSeconds > 0 && (
@@ -2010,6 +2112,12 @@ export function AdminConsole({
         ))}
       </datalist>
 
+      <datalist id="existing-genres-list">
+        {existingGenres.map((genreName) => (
+          <option key={genreName} value={genreName} />
+        ))}
+      </datalist>
+
       {/* Edit Book Metadata Modal */}
       {editingBook && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -2059,6 +2167,7 @@ export function AdminConsole({
                   <label className="block font-medium mb-1">Genre</label>
                   <input
                     type="text"
+                    list="existing-genres-list"
                     value={editForm.genre}
                     onChange={(e) => setEditForm({ ...editForm, genre: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"

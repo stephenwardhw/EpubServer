@@ -7,12 +7,14 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
   attachUserIfPresent,
+  clearSessionCookie,
   createSessionToken,
   createStreamTicket,
   hashPassword,
   hashVerificationToken,
   requireAdmin,
   requireAuth,
+  setSessionCookie,
   verifyPassword,
   verifyStreamTicket,
 } from './src/server/auth.ts';
@@ -108,7 +110,7 @@ function moveUploadedTempFile(srcPath: string, destPath: string): void {
   }
 }
 
-function serializeBook(b: BookRow, progress?: { location: string; percentage: number }) {
+function serializeBook(b: BookRow, progress?: { location: string; percentage: number; updatedAt?: string }) {
   return {
     id: b.id,
     title: b.title,
@@ -279,6 +281,7 @@ async function startServer() {
     }
 
     const token = createSessionToken(created);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: created });
   });
 
@@ -466,6 +469,9 @@ async function startServer() {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    if (result.token) {
+      setSessionCookie(req, res, result.token);
+    }
     res.json({ verified: true, token: result.token, user: result.user });
   });
 
@@ -474,6 +480,9 @@ async function startServer() {
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
+    }
+    if (result.token) {
+      setSessionCookie(req, res, result.token);
     }
     res.json({ verified: true, token: result.token, user: result.user });
   });
@@ -529,7 +538,13 @@ async function startServer() {
     };
 
     const token = createSessionToken(safeUser);
+    setSessionCookie(req, res, token);
     res.json({ token, user: safeUser });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.get('/api/auth/me', requireAuth, (req, res) => {
@@ -588,14 +603,18 @@ async function startServer() {
         : 'ORDER BY added_at DESC, id DESC';
     const books = await dbAll<BookRow>(`SELECT * FROM books ${where} ${orderBy}`, params);
 
-    const progressMap = new Map<number, { location: string; percentage: number }>();
+    const progressMap = new Map<number, { location: string; percentage: number; updatedAt?: string }>();
     if (req.user) {
-      const progRows = await dbAll<{ book_id: number; location: string; percentage: number }>(
-        'SELECT book_id, location, percentage FROM reading_progress WHERE user_id = ?',
+      const progRows = await dbAll<{ book_id: number; location: string; percentage: number; updated_at: string }>(
+        'SELECT book_id, location, percentage, updated_at FROM reading_progress WHERE user_id = ?',
         [req.user.id]
       );
       for (const p of progRows) {
-        progressMap.set(p.book_id, { location: p.location, percentage: Number(p.percentage || 0) });
+        progressMap.set(p.book_id, {
+          location: p.location,
+          percentage: Number(p.percentage || 0),
+          updatedAt: p.updated_at ? String(p.updated_at) : undefined,
+        });
       }
     }
 
@@ -630,13 +649,19 @@ async function startServer() {
       res.status(404).json({ error: 'Book not found' });
       return;
     }
-    let progress: { location: string; percentage: number } | undefined;
+    let progress: { location: string; percentage: number; updatedAt?: string } | undefined;
     if (req.user) {
-      const p = await dbGet<{ location: string; percentage: number }>(
-        'SELECT location, percentage FROM reading_progress WHERE user_id = ? AND book_id = ?',
+      const p = await dbGet<{ location: string; percentage: number; updated_at: string }>(
+        'SELECT location, percentage, updated_at FROM reading_progress WHERE user_id = ? AND book_id = ?',
         [req.user.id, id]
       );
-      if (p) progress = { location: p.location, percentage: Number(p.percentage || 0) };
+      if (p) {
+        progress = {
+          location: p.location,
+          percentage: Number(p.percentage || 0),
+          updatedAt: p.updated_at ? String(p.updated_at) : undefined,
+        };
+      }
     }
     res.json({ book: serializeBook(book, progress) });
   });
@@ -783,28 +808,44 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid book ID' });
       return;
     }
+    const existingBook = await dbGet<{ id: number }>('SELECT id FROM books WHERE id = ?', [id]);
+    if (!existingBook) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+
     const location = String(req.body?.location || '').slice(0, 500);
     const percentage = Math.max(0, Math.min(100, Math.round(Number(req.body?.percentage || 0))));
+    const updatedAtSql = toSqlDatetime(new Date());
 
     const existing = await dbGet<{ id: number }>(
       'SELECT id FROM reading_progress WHERE user_id = ? AND book_id = ?',
       [req.user!.id, id]
     );
     if (existing) {
-      await dbRun('UPDATE reading_progress SET location = ?, percentage = ? WHERE id = ?', [
+      await dbRun('UPDATE reading_progress SET location = ?, percentage = ?, updated_at = ? WHERE id = ?', [
         location,
         percentage,
+        updatedAtSql,
         existing.id,
       ]);
     } else {
-      await dbRun('INSERT INTO reading_progress (user_id, book_id, location, percentage) VALUES (?, ?, ?, ?)', [
-        req.user!.id,
-        id,
-        location,
-        percentage,
-      ]);
+      await dbRun(
+        'INSERT INTO reading_progress (user_id, book_id, location, percentage, updated_at) VALUES (?, ?, ?, ?, ?)',
+        [req.user!.id, id, location, percentage, updatedAtSql]
+      );
     }
-    res.json({ ok: true, location, percentage });
+    res.json({ ok: true, location, percentage, updatedAt: updatedAtSql });
+  });
+
+  app.delete('/api/books/:id/progress', requireAuth, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    await dbRun('DELETE FROM reading_progress WHERE user_id = ? AND book_id = ?', [req.user!.id, id]);
+    res.json({ ok: true });
   });
 
   // =========================================================================

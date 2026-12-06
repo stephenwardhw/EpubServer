@@ -1,6 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut, X } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, Columns2, Download, ZoomIn, ZoomOut, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadBookFile, fetchBookBinary, saveReadingProgress } from '../api';
 import type { Book } from '../types';
@@ -9,37 +9,70 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface PdfReaderModalProps {
   book: Book;
+  isSignedIn?: boolean;
   onClose: () => void;
   onProgressUpdated?: () => void;
 }
 
-export function PdfReaderModal({ book, onClose, onProgressUpdated }: PdfReaderModalProps) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUpdated }: PdfReaderModalProps) {
+  const leftCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const flipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const manualLayoutRef = useRef(false);
+  const isSignedInRef = useRef(isSignedIn);
+  isSignedInRef.current = isSignedIn;
 
   const initialPage = Math.max(1, Number(book.progress?.location || 1) || 1);
   const [pageNum, setPageNum] = useState(initialPage);
   const [totalPages, setTotalPages] = useState(0);
-  const [scale, setScale] = useState(1.25);
+  const [twoPageView, setTwoPageView] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [scale, setScale] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 1024 ? 1.0 : 1.25
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [flipAnim, setFlipAnim] = useState<{
     dir: 'next' | 'prev';
     id: number;
     snapshotUrl: string | null;
+    wasTwoPage: boolean;
   } | null>(null);
+
+  const leftPageNum = twoPageView ? (pageNum % 2 === 1 ? pageNum : Math.max(1, pageNum - 1)) : pageNum;
+  const rightPageNum = twoPageView && leftPageNum + 1 <= totalPages ? leftPageNum + 1 : null;
+  const visibleEndPage = rightPageNum ?? leftPageNum;
+  const progressPct = totalPages > 0 ? Math.min(100, Math.round((visibleEndPage / totalPages) * 100)) : 0;
+
+  useEffect(() => {
+    const onResize = () => {
+      if (!manualLayoutRef.current) {
+        setTwoPageView(window.innerWidth >= 1024);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const goToPage = useCallback(
     (dir: 'next' | 'prev') => {
       if (loading || error || totalPages <= 0) return;
-      if (dir === 'prev' && pageNum <= 1) return;
-      if (dir === 'next' && pageNum >= totalPages) return;
+      const step = twoPageView ? 2 : 1;
+      const currentStart = twoPageView ? (pageNum % 2 === 1 ? pageNum : Math.max(1, pageNum - 1)) : pageNum;
+
+      if (dir === 'prev' && currentStart <= 1) return;
+      if (dir === 'next' && (twoPageView ? currentStart + 2 > totalPages : currentStart >= totalPages)) return;
 
       let snapshotUrl: string | null = null;
       try {
-        if (canvasRef.current && canvasRef.current.width > 0 && canvasRef.current.height > 0) {
-          snapshotUrl = canvasRef.current.toDataURL('image/png');
+        const targetCanvas =
+          twoPageView && dir === 'next' && rightCanvasRef.current && rightCanvasRef.current.width > 0
+            ? rightCanvasRef.current
+            : leftCanvasRef.current;
+        if (targetCanvas && targetCanvas.width > 0 && targetCanvas.height > 0) {
+          snapshotUrl = targetCanvas.toDataURL('image/png');
         }
       } catch {
         snapshotUrl = null;
@@ -48,15 +81,19 @@ export function PdfReaderModal({ book, onClose, onProgressUpdated }: PdfReaderMo
       if (flipTimerRef.current) {
         clearTimeout(flipTimerRef.current);
       }
-      setFlipAnim({ dir, id: Date.now() + Math.random(), snapshotUrl });
+      setFlipAnim({ dir, id: Date.now() + Math.random(), snapshotUrl, wasTwoPage: twoPageView });
       flipTimerRef.current = setTimeout(() => {
         setFlipAnim(null);
         flipTimerRef.current = null;
-      }, 440);
+      }, 450);
 
-      setPageNum((p) => (dir === 'next' ? Math.min(totalPages, p + 1) : Math.max(1, p - 1)));
+      setPageNum(
+        dir === 'next'
+          ? Math.min(totalPages, currentStart + step)
+          : Math.max(1, currentStart - step)
+      );
     },
-    [loading, error, totalPages, pageNum]
+    [loading, error, totalPages, pageNum, twoPageView]
   );
 
   useEffect(() => {
@@ -106,39 +143,53 @@ export function PdfReaderModal({ book, onClose, onProgressUpdated }: PdfReaderMo
 
   useEffect(() => {
     let cancelled = false;
-    async function renderPage() {
+
+    async function renderSingleCanvas(doc: pdfjsLib.PDFDocumentProxy, num: number, canvas: HTMLCanvasElement) {
+      const page = await doc.getPage(num);
+      if (cancelled) return;
+      const dpr = window.devicePixelRatio || 1;
+      const viewport = page.getViewport({ scale });
+      canvas.width = Math.floor(viewport.width * dpr);
+      canvas.height = Math.floor(viewport.height * dpr);
+      canvas.style.width = `${Math.floor(viewport.width)}px`;
+      canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+    }
+
+    async function renderPages() {
       const doc = pdfDocRef.current;
-      const canvas = canvasRef.current;
-      if (!doc || !canvas || totalPages === 0) return;
+      const leftCanvas = leftCanvasRef.current;
+      if (!doc || !leftCanvas || totalPages === 0) return;
 
       try {
-        const page = await doc.getPage(pageNum);
+        await renderSingleCanvas(doc, leftPageNum, leftCanvas);
         if (cancelled) return;
-        const dpr = window.devicePixelRatio || 1;
-        const viewport = page.getViewport({ scale });
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
 
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        if (twoPageView && rightPageNum && rightCanvasRef.current) {
+          await renderSingleCanvas(doc, rightPageNum, rightCanvasRef.current);
+          if (cancelled) return;
+        }
 
-        const pct = Math.round((pageNum / totalPages) * 100);
-        saveReadingProgress(book.id, String(pageNum), pct)
-          .then(() => onProgressUpdated?.())
-          .catch(() => {});
+        if (isSignedInRef.current) {
+          const pct = Math.min(100, Math.round(((rightPageNum ?? leftPageNum) / totalPages) * 100));
+          saveReadingProgress(book.id, String(leftPageNum), pct)
+            .then(() => onProgressUpdated?.())
+            .catch(() => {});
+        }
       } catch {
         // Ignore render cancellation
       }
     }
-    renderPage();
+
+    renderPages();
     return () => {
       cancelled = true;
     };
-  }, [pageNum, scale, totalPages, book.id, onProgressUpdated]);
+  }, [leftPageNum, rightPageNum, twoPageView, scale, totalPages, book.id, onProgressUpdated]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -149,6 +200,9 @@ export function PdfReaderModal({ book, onClose, onProgressUpdated }: PdfReaderMo
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [goToPage, onClose]);
+
+  const canGoPrev = leftPageNum > 1;
+  const canGoNext = twoPageView ? leftPageNum + 2 <= totalPages : leftPageNum < totalPages;
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#22201E] text-[#F5F2EB]">
@@ -161,10 +215,43 @@ export function PdfReaderModal({ book, onClose, onProgressUpdated }: PdfReaderMo
         </div>
 
         <div className="flex items-center gap-2 md:gap-3 shrink-0">
+          <div
+            className="hidden sm:flex items-center gap-0.5 p-0.5 border border-stone-700 rounded-lg"
+            role="group"
+            aria-label="PDF layout mode"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                manualLayoutRef.current = true;
+                setTwoPageView(false);
+              }}
+              className={`px-2 py-1 text-xs rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                !twoPageView ? 'bg-[#9A3412] text-white' : 'text-stone-300 hover:bg-white/10'
+              }`}
+              title="Single page view"
+            >
+              <BookOpen className="w-3 h-3" />1 Page
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                manualLayoutRef.current = true;
+                setTwoPageView(true);
+              }}
+              className={`px-2 py-1 text-xs rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                twoPageView ? 'bg-[#9A3412] text-white' : 'text-stone-300 hover:bg-white/10'
+              }`}
+              title="Two-page spread view"
+            >
+              <Columns2 className="w-3 h-3" />2 Pages
+            </button>
+          </div>
+
           <div className="flex items-center gap-1 border border-stone-700 rounded-lg px-2 py-1">
             <button
               type="button"
-              onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
+              onClick={() => setScale((s) => Math.max(0.55, Number((s - 0.15).toFixed(2))))}
               className="p-1 hover:bg-white/10 rounded cursor-pointer"
               title="Zoom out"
             >
@@ -210,7 +297,7 @@ export function PdfReaderModal({ book, onClose, onProgressUpdated }: PdfReaderMo
           if (relX < 0.45) goToPage('prev');
           else if (relX > 0.55) goToPage('next');
         }}
-        className="flex-1 overflow-auto flex justify-center items-start p-6 md:p-10 select-none"
+        className="flex-1 overflow-auto flex justify-center items-start p-6 md:p-8 select-none"
       >
         {loading ? (
           <div className="my-auto text-sm text-stone-300">Rendering PDF document...</div>
@@ -238,24 +325,40 @@ export function PdfReaderModal({ book, onClose, onProgressUpdated }: PdfReaderMo
               if (relX < 0.45) goToPage('prev');
               else if (relX > 0.55) goToPage('next');
             }}
-            className="relative reader-page-stage shadow-2xl bg-white cursor-pointer"
+            className="relative reader-page-stage shadow-2xl cursor-pointer"
             title="Click left side for previous page, right side for next page"
           >
             <div
-              className={
+              className={`flex items-stretch bg-white ${
                 flipAnim?.dir === 'next'
                   ? 'animate-apple-underlay-next'
                   : flipAnim?.dir === 'prev'
                     ? 'animate-apple-underlay-prev'
                     : ''
-              }
+              }`}
             >
-              <canvas ref={canvasRef} />
+              <div className="bg-white">
+                <canvas
+                  ref={leftCanvasRef}
+                  className={twoPageView ? 'max-w-[44vw] h-auto' : 'max-w-[90vw] h-auto'}
+                />
+              </div>
+
+              {twoPageView && rightPageNum && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    className="w-px bg-stone-300 shadow-[0_0_12px_rgba(0,0,0,0.18)] shrink-0"
+                  />
+                  <div className="bg-white">
+                    <canvas ref={rightCanvasRef} className="max-w-[44vw] h-auto" />
+                  </div>
+                </>
+              )}
             </div>
 
             {flipAnim && (
               <>
-                {/* Traveling spine shadow across incoming page */}
                 <div
                   key={`pdf-shadow-${flipAnim.id}`}
                   aria-hidden="true"
@@ -268,33 +371,55 @@ export function PdfReaderModal({ book, onClose, onProgressUpdated }: PdfReaderMo
                   }}
                 />
 
-                {/* 3D curling page leaf with captured outgoing page image */}
-                <div
-                  key={`pdf-leaf-${flipAnim.id}`}
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute inset-0 shadow-2xl z-20 overflow-hidden ${
-                    flipAnim.dir === 'next' ? 'animate-apple-curl-next' : 'animate-apple-curl-prev'
-                  }`}
-                  style={{
-                    backgroundColor: '#FFFFFF',
-                    backfaceVisibility: 'hidden',
-                  }}
-                >
-                  {flipAnim.snapshotUrl && (
-                    <img
-                      src={flipAnim.snapshotUrl}
-                      alt=""
-                      className="w-full h-full object-cover"
-                    />
-                  )}
+                {flipAnim.wasTwoPage && rightPageNum ? (
                   <div
-                    className="absolute inset-0"
+                    key={`pdf-leaf-${flipAnim.id}`}
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-y-0 w-1/2 shadow-2xl z-20 overflow-hidden ${
+                      flipAnim.dir === 'next'
+                        ? 'left-1/2 animate-apple-spread-next'
+                        : 'left-0 animate-apple-spread-prev'
+                    }`}
                     style={{
-                      background:
-                        'linear-gradient(90deg, rgba(0,0,0,0.14) 0%, transparent 10%, transparent 88%, rgba(255,255,255,0.45) 95%, rgba(0,0,0,0.16) 100%)',
+                      backgroundColor: '#FFFFFF',
+                      backfaceVisibility: 'hidden',
                     }}
-                  />
-                </div>
+                  >
+                    {flipAnim.snapshotUrl && (
+                      <img src={flipAnim.snapshotUrl} alt="" className="w-full h-full object-cover" />
+                    )}
+                    <div
+                      className="absolute inset-0"
+                      style={{
+                        background:
+                          'linear-gradient(90deg, rgba(0,0,0,0.14) 0%, transparent 10%, transparent 88%, rgba(255,255,255,0.45) 95%, rgba(0,0,0,0.16) 100%)',
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    key={`pdf-leaf-${flipAnim.id}`}
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 shadow-2xl z-20 overflow-hidden ${
+                      flipAnim.dir === 'next' ? 'animate-apple-curl-next' : 'animate-apple-curl-prev'
+                    }`}
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      backfaceVisibility: 'hidden',
+                    }}
+                  >
+                    {flipAnim.snapshotUrl && (
+                      <img src={flipAnim.snapshotUrl} alt="" className="w-full h-full object-cover" />
+                    )}
+                    <div
+                      className="absolute inset-0"
+                      style={{
+                        background:
+                          'linear-gradient(90deg, rgba(0,0,0,0.14) 0%, transparent 10%, transparent 88%, rgba(255,255,255,0.45) 95%, rgba(0,0,0,0.16) 100%)',
+                      }}
+                    />
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -304,20 +429,23 @@ export function PdfReaderModal({ book, onClose, onProgressUpdated }: PdfReaderMo
       <div className="h-12 px-6 border-t border-stone-700 flex items-center justify-center gap-4 text-xs shrink-0">
         <button
           type="button"
-          disabled={pageNum <= 1}
+          disabled={!canGoPrev}
           onClick={() => goToPage('prev')}
           className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer"
         >
           <ChevronLeft className="w-3.5 h-3.5" /> Prev
         </button>
 
-        <span className="font-mono tabular-nums text-stone-300">
-          Page {pageNum} of {totalPages || 1}
+        <span className="font-mono tabular-nums text-stone-300 whitespace-nowrap">
+          {twoPageView && rightPageNum
+            ? `Pages ${leftPageNum}–${rightPageNum} of ${totalPages || 1}`
+            : `Page ${leftPageNum} of ${totalPages || 1}`}{' '}
+          · {progressPct}%{isSignedIn ? ' · Saved' : ' · Sign in to save'}
         </span>
 
         <button
           type="button"
-          disabled={pageNum >= totalPages}
+          disabled={!canGoNext}
           onClick={() => goToPage('next')}
           className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer"
         >

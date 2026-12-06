@@ -1,11 +1,12 @@
 import ePub, { type Book as EpubJsBook, type NavItem, type Rendition } from 'epubjs';
-import { ChevronLeft, ChevronRight, Download, List, Minus, Plus, X } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, Columns2, Download, List, Minus, Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadBookFile, fetchBookBinary, saveReadingProgress } from '../api';
 import type { Book } from '../types';
 
 interface EpubReaderModalProps {
   book: Book;
+  isSignedIn?: boolean;
   onClose: () => void;
   onProgressUpdated?: () => void;
 }
@@ -42,11 +43,46 @@ const THEME_STYLES: Record<
   },
 };
 
-export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReaderModalProps) {
+function computeEpubPercentage(
+  mountedBook: EpubJsBook,
+  cfi: string,
+  href: string,
+  chapterPct?: number
+): number {
+  if (cfi && mountedBook.locations.length() > 0) {
+    const raw = mountedBook.locations.percentageFromCfi(cfi);
+    if (Number.isFinite(raw)) {
+      return Math.max(0, Math.min(100, Math.round(raw * 100)));
+    }
+  }
+  const spineObj = mountedBook.spine as unknown as {
+    spineItems?: Array<{ href?: string; index?: number }>;
+  };
+  const items = spineObj?.spineItems || [];
+  if (items.length > 0 && href) {
+    const cleanHref = href.split('#')[0];
+    const idx = items.findIndex((item) => item.href && (cleanHref.includes(item.href) || item.href.includes(cleanHref)));
+    if (idx >= 0) {
+      const localFrac = typeof chapterPct === 'number' && Number.isFinite(chapterPct) ? Math.max(0, Math.min(1, chapterPct)) : 0;
+      const pct = ((idx + localFrac) / items.length) * 100;
+      return Math.max(0, Math.min(100, Math.round(pct)));
+    }
+  }
+  if (typeof chapterPct === 'number' && Number.isFinite(chapterPct)) {
+    return Math.max(0, Math.min(100, Math.round(chapterPct * 100)));
+  }
+  return 0;
+}
+
+export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressUpdated }: EpubReaderModalProps) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const epubBookRef = useRef<EpubJsBook | null>(null);
   const renditionRef = useRef<Rendition | null>(null);
   const flipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const manualLayoutRef = useRef(false);
+  const latestProgressRef = useRef<{ cfi: string; pct: number } | null>(null);
+  const isSignedInRef = useRef(isSignedIn);
+  isSignedInRef.current = isSignedIn;
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -55,9 +91,33 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
   const [theme, setTheme] = useState<ReaderTheme>('paper');
   const [fontSize, setFontSize] = useState(18);
   const [fontFamily, setFontFamily] = useState<'serif' | 'sans'>('serif');
+  const [twoPageView, setTwoPageView] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const [progressPct, setProgressPct] = useState<number>(book.progress?.percentage || 0);
   const [currentChapter, setCurrentChapter] = useState<string>('');
   const [flipAnim, setFlipAnim] = useState<{ dir: 'next' | 'prev'; id: number } | null>(null);
+
+  const persistEpubProgress = useCallback(
+    (cfi: string, pct: number) => {
+      latestProgressRef.current = { cfi, pct };
+      if (!isSignedInRef.current || !cfi) return;
+      saveReadingProgress(book.id, cfi, pct)
+        .then(() => onProgressUpdated?.())
+        .catch(() => {});
+    },
+    [book.id, onProgressUpdated]
+  );
+
+  const handleClose = useCallback(() => {
+    const latest = latestProgressRef.current;
+    if (isSignedInRef.current && latest?.cfi) {
+      saveReadingProgress(book.id, latest.cfi, latest.pct)
+        .then(() => onProgressUpdated?.())
+        .catch(() => {});
+    }
+    onClose();
+  }, [book.id, onClose, onProgressUpdated]);
 
   const triggerFlip = useCallback((dir: 'next' | 'prev') => {
     if (flipTimerRef.current) {
@@ -67,7 +127,7 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
     flipTimerRef.current = setTimeout(() => {
       setFlipAnim(null);
       flipTimerRef.current = null;
-    }, 440);
+    }, 450);
   }, []);
 
   const turnPage = useCallback(
@@ -86,6 +146,16 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
 
   const turnPageRef = useRef(turnPage);
   turnPageRef.current = turnPage;
+
+  useEffect(() => {
+    const onResize = () => {
+      if (!manualLayoutRef.current) {
+        setTwoPageView(window.innerWidth >= 1024);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -109,22 +179,23 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
         mountedBook = ePub(buffer);
         epubBookRef.current = mountedBook;
 
+        const initialSpread = twoPageView ? 'always' : 'none';
         const rendition = mountedBook.renderTo(viewerRef.current, {
           width: '100%',
           height: '100%',
-          spread: 'none',
+          spread: initialSpread,
           flow: 'paginated',
         });
         renditionRef.current = rendition;
 
         rendition.themes.register('paper', {
-          body: { background: '#FBF9F5', color: '#1C1917', padding: '12px 24px !important' },
+          body: { background: '#FBF9F5', color: '#1C1917', padding: '14px 28px !important' },
         });
         rendition.themes.register('sepia', {
-          body: { background: '#F2E7D3', color: '#3B2E1E', padding: '12px 24px !important' },
+          body: { background: '#F2E7D3', color: '#3B2E1E', padding: '14px 28px !important' },
         });
         rendition.themes.register('night', {
-          body: { background: '#18181B', color: '#E4E4E7', padding: '12px 24px !important' },
+          body: { background: '#18181B', color: '#E4E4E7', padding: '14px 28px !important' },
         });
 
         await mountedBook.ready;
@@ -133,29 +204,38 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
           setToc(nav.toc || []);
         }
 
-        // Generate locations for accurate progress tracking
-        mountedBook.locations.generate(1024).catch(() => {});
+        // Generate locations and immediately update progress for the current spot once indexed
+        mountedBook.locations
+          .generate(1024)
+          .then(() => {
+            if (!active || !mountedBook) return;
+            const currentLoc = rendition.currentLocation() as unknown as {
+              start?: { cfi?: string; href?: string; percentage?: number };
+            } | null;
+            const cfi = currentLoc?.start?.cfi || '';
+            const href = currentLoc?.start?.href || '';
+            if (cfi) {
+              const pct = computeEpubPercentage(mountedBook, cfi, href, currentLoc?.start?.percentage);
+              setProgressPct(pct);
+              persistEpubProgress(cfi, pct);
+            }
+          })
+          .catch(() => {});
 
         rendition.on('relocated', (location: { start?: { cfi?: string; href?: string; percentage?: number } }) => {
+          if (!mountedBook) return;
           const cfi = location?.start?.cfi || '';
-          let pct = 0;
-          if (mountedBook && cfi && mountedBook.locations.length() > 0) {
-            pct = Math.round(mountedBook.locations.percentageFromCfi(cfi) * 100);
-          } else if (typeof location?.start?.percentage === 'number') {
-            pct = Math.round(location.start.percentage * 100);
-          }
+          const href = location?.start?.href || '';
+          const pct = computeEpubPercentage(mountedBook, cfi, href, location?.start?.percentage);
           setProgressPct(pct);
 
-          const href = location?.start?.href || '';
           const matchedToc = (nav.toc || []).find((item) => href && item.href.includes(href.split('#')[0]));
           if (matchedToc) {
             setCurrentChapter(matchedToc.label.trim());
           }
 
           if (cfi) {
-            saveReadingProgress(book.id, cfi, pct)
-              .then(() => onProgressUpdated?.())
-              .catch(() => {});
+            persistEpubProgress(cfi, pct);
           }
         });
 
@@ -191,7 +271,7 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
         rendition.on('keydown', (event: KeyboardEvent) => {
           if (event.key === 'ArrowRight') turnPageRef.current('next');
           if (event.key === 'ArrowLeft') turnPageRef.current('prev');
-          if (event.key === 'Escape') onClose();
+          if (event.key === 'Escape') handleClose();
         });
 
         await rendition.display(book.progress?.location || undefined);
@@ -216,6 +296,27 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
     };
   }, [book.id]);
 
+  // Reflow between Single-Page and Two-Page Spread cleanly without losing current spot
+  useEffect(() => {
+    const rendition = renditionRef.current;
+    if (!rendition || loading) return;
+    const renditionAny = rendition as unknown as {
+      spread?: (mode: string) => void;
+      resize?: () => void;
+    };
+    renditionAny.spread?.(twoPageView ? 'always' : 'none');
+    const raf = requestAnimationFrame(() => {
+      renditionAny.resize?.();
+    });
+    const timer = setTimeout(() => {
+      renditionAny.resize?.();
+    }, 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+    };
+  }, [twoPageView, loading]);
+
   useEffect(() => {
     const rendition = renditionRef.current;
     if (!rendition) return;
@@ -233,11 +334,11 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'ArrowRight') turnPageRef.current('next');
       if (e.key === 'ArrowLeft') turnPageRef.current('prev');
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') handleClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+  }, [handleClose]);
 
   const themeCfg = THEME_STYLES[theme];
 
@@ -264,8 +365,42 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
         </div>
 
         <div className="flex items-center gap-2 md:gap-3 shrink-0">
+          {/* 1-Page / 2-Page Spread toggle */}
+          <div
+            className="hidden sm:flex items-center gap-0.5 p-0.5 border border-current/20 rounded-lg"
+            role="group"
+            aria-label="Page layout mode"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                manualLayoutRef.current = true;
+                setTwoPageView(false);
+              }}
+              className={`px-2 py-1 text-xs rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                !twoPageView ? 'bg-[#9A3412] text-white' : 'opacity-70 hover:opacity-100'
+              }`}
+              title="Single page view"
+            >
+              <BookOpen className="w-3 h-3" />1 Page
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                manualLayoutRef.current = true;
+                setTwoPageView(true);
+              }}
+              className={`px-2 py-1 text-xs rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                twoPageView ? 'bg-[#9A3412] text-white' : 'opacity-70 hover:opacity-100'
+              }`}
+              title="Two-page spread view"
+            >
+              <Columns2 className="w-3 h-3" />2 Pages
+            </button>
+          </div>
+
           {/* Font size controls */}
-          <div className="hidden sm:flex items-center gap-1 border border-current/20 rounded-lg px-1.5 py-1">
+          <div className="hidden md:flex items-center gap-1 border border-current/20 rounded-lg px-1.5 py-1">
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.max(13, s - 2))}
@@ -289,7 +424,7 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
           <button
             type="button"
             onClick={() => setFontFamily((f) => (f === 'serif' ? 'sans' : 'serif'))}
-            className="hidden md:inline-flex px-2.5 py-1.5 text-xs font-medium border border-current/20 rounded-lg hover:bg-black/5 cursor-pointer whitespace-nowrap"
+            className="hidden lg:inline-flex px-2.5 py-1.5 text-xs font-medium border border-current/20 rounded-lg hover:bg-black/5 cursor-pointer whitespace-nowrap"
           >
             {fontFamily === 'serif' ? 'Serif' : 'Sans'}
           </button>
@@ -321,7 +456,7 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
             title="Close Reader"
           >
@@ -367,7 +502,7 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
             if (relX < 0.45) turnPage('prev');
             else if (relX > 0.55) turnPage('next');
           }}
-          className="flex-1 flex items-center justify-center relative px-4 md:px-14 py-4 select-none"
+          className="flex-1 flex items-center justify-center relative px-4 md:px-10 py-4 select-none"
         >
           <button
             type="button"
@@ -375,13 +510,17 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
               e.stopPropagation();
               turnPage('prev');
             }}
-            className="hidden md:flex items-center justify-center w-10 h-10 rounded-full border border-current/15 hover:bg-black/5 transition-colors cursor-pointer shrink-0 mr-4 z-10"
+            className="hidden md:flex items-center justify-center w-10 h-10 rounded-full border border-current/15 hover:bg-black/5 transition-colors cursor-pointer shrink-0 mr-3 z-10"
             title="Previous page"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
 
-          <div className="w-full max-w-3xl h-full relative reader-page-stage overflow-hidden rounded-lg">
+          <div
+            className={`w-full h-full relative reader-page-stage overflow-hidden rounded-lg transition-[max-width] duration-200 ${
+              twoPageView ? 'max-w-6xl border border-current/10 shadow-sm' : 'max-w-3xl'
+            }`}
+          >
             {loading && (
               <div className="absolute inset-0 flex items-center justify-center text-sm opacity-70 z-20">
                 Opening volume...
@@ -415,9 +554,20 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
               <div ref={viewerRef} className="w-full h-full" />
             </div>
 
+            {/* Subtle open-book center spine crease in Two-Page Spread mode */}
+            {twoPageView && !loading && !error && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-8 z-10"
+                style={{
+                  background:
+                    'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.06) 46%, rgba(0,0,0,0.13) 50%, rgba(0,0,0,0.06) 54%, rgba(0,0,0,0) 100%)',
+                }}
+              />
+            )}
+
             {flipAnim && (
               <>
-                {/* Traveling spine shadow across incoming page */}
                 <div
                   key={`shadow-${flipAnim.id}`}
                   aria-hidden="true"
@@ -430,18 +580,33 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
                   }}
                 />
 
-                {/* 3D curling page leaf */}
-                <div
-                  key={`leaf-${flipAnim.id}`}
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute inset-0 rounded-lg shadow-2xl border border-black/10 dark:border-white/10 z-20 ${
-                    flipAnim.dir === 'next' ? 'animate-apple-curl-next' : 'animate-apple-curl-prev'
-                  }`}
-                  style={{
-                    background: themeCfg.leafGradient,
-                    backfaceVisibility: 'hidden',
-                  }}
-                />
+                {twoPageView ? (
+                  <div
+                    key={`leaf-${flipAnim.id}`}
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-y-0 w-1/2 rounded-lg shadow-2xl border border-black/10 dark:border-white/10 z-20 ${
+                      flipAnim.dir === 'next'
+                        ? 'left-1/2 animate-apple-spread-next'
+                        : 'left-0 animate-apple-spread-prev'
+                    }`}
+                    style={{
+                      background: themeCfg.leafGradient,
+                      backfaceVisibility: 'hidden',
+                    }}
+                  />
+                ) : (
+                  <div
+                    key={`leaf-${flipAnim.id}`}
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 rounded-lg shadow-2xl border border-black/10 dark:border-white/10 z-20 ${
+                      flipAnim.dir === 'next' ? 'animate-apple-curl-next' : 'animate-apple-curl-prev'
+                    }`}
+                    style={{
+                      background: themeCfg.leafGradient,
+                      backfaceVisibility: 'hidden',
+                    }}
+                  />
+                )}
               </>
             )}
           </div>
@@ -452,7 +617,7 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
               e.stopPropagation();
               turnPage('next');
             }}
-            className="hidden md:flex items-center justify-center w-10 h-10 rounded-full border border-current/15 hover:bg-black/5 transition-colors cursor-pointer shrink-0 ml-4 z-10"
+            className="hidden md:flex items-center justify-center w-10 h-10 rounded-full border border-current/15 hover:bg-black/5 transition-colors cursor-pointer shrink-0 ml-3 z-10"
             title="Next page"
           >
             <ChevronRight className="w-5 h-5" />
@@ -470,14 +635,16 @@ export function EpubReaderModal({ book, onClose, onProgressUpdated }: EpubReader
           <ChevronLeft className="w-3.5 h-3.5" /> Prev
         </button>
 
-        <div className="flex-1 max-w-md mx-auto flex items-center gap-3">
+        <div className="flex-1 max-w-lg mx-auto flex items-center gap-3">
           <div className="flex-1 h-1 bg-current/15 rounded-full overflow-hidden">
             <div
               className="h-full bg-[#9A3412] transition-all duration-200"
               style={{ width: `${progressPct}%` }}
             />
           </div>
-          <span className="font-mono tabular-nums opacity-70">{progressPct}%</span>
+          <span className="font-mono tabular-nums opacity-75 whitespace-nowrap">
+            {progressPct}%{isSignedIn ? ' · Saved' : ' · Sign in to save'}
+          </span>
         </div>
 
         <button
