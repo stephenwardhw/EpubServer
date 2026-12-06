@@ -930,8 +930,8 @@ export function AdminConsole({
               <div>
                 <h2 className="text-sm font-semibold">Upload E-Books or Audiobooks Directly</h2>
                 <p className="text-xs text-stone-500">
-                  Accepts EPUB, PDF, M4B, M4A, MP3, OGG, Opus, FLAC, AAC, and WAV. Metadata, covers, and chapters are
-                  extracted automatically.
+                  Accepts EPUB, PDF, M4B, M4A, MP3, OGG, Opus, FLAC, AAC, WAV, and audiobook ZIP archives (e.g. LibriVox).
+                  Metadata, covers, and chapters are extracted automatically.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
@@ -949,7 +949,7 @@ export function AdminConsole({
                   {uploading ? 'Uploading...' : 'Select Book / Audio'}
                   <input
                     type="file"
-                    accept=".epub,.pdf,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav"
+                    accept=".epub,.pdf,.zip,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav"
                     className="hidden"
                     disabled={uploading}
                     onChange={(e) => {
@@ -1574,7 +1574,7 @@ export function AdminConsole({
                   <p className="text-xs text-stone-500 mt-1">
                     Recursively monitors <code className="font-mono">{overview.storage.watchDir}</code> every{' '}
                     <span className="font-mono tabular-nums">{overview.storage.scanIntervalMinutes}</span> minute(s),
-                    moves EPUB, PDF, and audiobook files (M4B, MP3, OGG, Opus, FLAC) into{' '}
+                    moves EPUB, PDF, and audiobook files or ZIP bundles (M4B, MP3, OGG, Opus, FLAC, ZIP) into{' '}
                     <code className="font-mono">{overview.storage.libraryDir}</code> by genre and author on a dedicated
                     worker thread.
                   </p>
@@ -1616,7 +1616,7 @@ export function AdminConsole({
                     Upload to Inbox
                     <input
                       type="file"
-                      accept=".epub,.pdf,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav"
+                      accept=".epub,.pdf,.zip,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];

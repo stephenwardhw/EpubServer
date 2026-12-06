@@ -64,6 +64,7 @@ export const config = {
   libraryDir: resolveProjectPath(process.env.LIBRARY_DIR, './library/catalogue'),
   watchDir: resolveProjectPath(process.env.WATCH_DIR, './library/inbox'),
   coversDir: resolveProjectPath(process.env.COVERS_DIR, './library/covers'),
+  audioBundlesDir: resolveProjectPath(process.env.AUDIO_BUNDLES_DIR, './library/audio-bundles'),
   scanIntervalMinutes: Math.max(1, Number(process.env.SCAN_INTERVAL_MINUTES || 5)),
   adminVpnStrict: process.env.ADMIN_VPN_STRICT === 'true',
   adminVpnCidrs: (process.env.ADMIN_VPN_CIDRS || defaultCidrs)
@@ -98,6 +99,7 @@ export function ensureDirectories(): void {
   fs.mkdirSync(config.libraryDir, { recursive: true });
   fs.mkdirSync(config.watchDir, { recursive: true });
   fs.mkdirSync(config.coversDir, { recursive: true });
+  fs.mkdirSync(config.audioBundlesDir, { recursive: true });
 }
 
 export function isPathInside(baseDir: string, targetPath: string): boolean {
@@ -165,10 +167,11 @@ export function pruneEmptySubdirs(dir: string, rootDir: string): void {
   }
 }
 
-export type BookFormat = 'epub' | 'pdf' | 'm4b' | 'm4a' | 'mp3' | 'ogg' | 'opus' | 'flac' | 'aac' | 'wav';
+export type BookFormat = 'epub' | 'pdf' | 'm4b' | 'm4a' | 'mp3' | 'ogg' | 'opus' | 'flac' | 'aac' | 'wav' | 'zip';
 
-export const AUDIOBOOK_FORMATS = ['m4b', 'm4a', 'mp3', 'ogg', 'opus', 'flac', 'aac', 'wav'] as const;
-export const AUDIOBOOK_EXTENSIONS = ['.m4b', '.m4a', '.mp3', '.ogg', '.oga', '.opus', '.flac', '.aac', '.wav'] as const;
+export const AUDIOBOOK_FILE_EXTENSIONS = ['.m4b', '.m4a', '.mp3', '.ogg', '.oga', '.opus', '.flac', '.aac', '.wav'] as const;
+export const AUDIOBOOK_FORMATS = ['m4b', 'm4a', 'mp3', 'ogg', 'opus', 'flac', 'aac', 'wav', 'zip'] as const;
+export const AUDIOBOOK_EXTENSIONS = [...AUDIOBOOK_FILE_EXTENSIONS, '.zip'] as const;
 export const SUPPORTED_BOOK_EXTENSIONS = ['.epub', '.pdf', ...AUDIOBOOK_EXTENSIONS] as const;
 
 export function isAudiobookFormat(format: string | undefined): boolean {
@@ -188,6 +191,7 @@ export function getFormatFromExtension(ext: string): BookFormat | null {
   if (clean === '.flac') return 'flac';
   if (clean === '.aac') return 'aac';
   if (clean === '.wav') return 'wav';
+  if (clean === '.zip') return 'zip';
   return null;
 }
 
@@ -210,6 +214,8 @@ export function getMimeTypeForFormat(format: string | undefined): string {
       return 'audio/aac';
     case 'wav':
       return 'audio/wav';
+    case 'zip':
+      return 'application/zip';
     default:
       return 'application/epub+zip';
   }

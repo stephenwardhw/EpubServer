@@ -1,6 +1,6 @@
 export type UserRole = 'reader' | 'admin';
 
-export type BookFormat = 'epub' | 'pdf' | 'm4b' | 'm4a' | 'mp3' | 'ogg' | 'opus' | 'flac' | 'aac' | 'wav';
+export type BookFormat = 'epub' | 'pdf' | 'm4b' | 'm4a' | 'mp3' | 'ogg' | 'opus' | 'flac' | 'aac' | 'wav' | 'zip';
 
 export const AUDIOBOOK_FORMATS: ReadonlyArray<BookFormat> = [
   'm4b',
@@ -11,6 +11,7 @@ export const AUDIOBOOK_FORMATS: ReadonlyArray<BookFormat> = [
   'flac',
   'aac',
   'wav',
+  'zip',
 ];
 
 export function isAudiobookFormat(format: string | undefined): boolean {
@@ -20,6 +21,17 @@ export function isAudiobookFormat(format: string | undefined): boolean {
 export interface AudioChapter {
   title: string;
   startSeconds: number;
+  trackIndex?: number;
+  durationSeconds?: number;
+}
+
+export interface AudioTrack {
+  index: number;
+  title: string;
+  format: BookFormat;
+  durationSeconds: number;
+  startSeconds: number;
+  streamUrl: string;
 }
 
 export interface User {

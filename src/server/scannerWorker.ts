@@ -11,6 +11,12 @@ import {
   SUPPORTED_BOOK_EXTENSIONS,
 } from './config.ts';
 import {
+  commitAudioBundleForZip,
+  ensureAudioBundleForZip,
+  extractAudioZipBundle,
+  type ExtractedZipBundle,
+} from './audioBundle.ts';
+import {
   enrichMetadataOnline,
   extractLocalAudioMetadata,
   extractLocalEpubMetadata,
@@ -42,12 +48,12 @@ function collectFilesRecursive(dir: string, baseRoot: string): string[] {
   if (!fs.existsSync(dir)) return results;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
     const full = path.resolve(dir, entry.name);
     if (!isPathInside(baseRoot, full)) continue;
     if (entry.isDirectory()) {
       results.push(...collectFilesRecursive(full, baseRoot));
     } else if (entry.isFile()) {
-      if (entry.name.startsWith('.tmp-')) continue;
       const ext = path.extname(entry.name).toLowerCase();
       if ((SUPPORTED_BOOK_EXTENSIONS as readonly string[]).includes(ext)) {
         results.push(full);
@@ -122,6 +128,7 @@ async function runScanPass(input: {
       const relSrc = path.relative(input.watchDir, srcPath);
       const progressTag = `[${i + 1}/${inboxFiles.length}]`;
 
+      let zipBundle: ExtractedZipBundle | null = null;
       try {
         post({
           type: 'progress',
@@ -136,14 +143,22 @@ async function runScanPass(input: {
 
         const ext = path.extname(srcPath).toLowerCase();
         const format = getFormatFromExtension(ext) || 'epub';
-        const localMeta =
-          format === 'pdf'
-            ? await extractLocalPdfMetadata(srcPath)
-            : isAudiobookFormat(format)
-              ? await extractLocalAudioMetadata(srcPath)
-              : await extractLocalEpubMetadata(srcPath);
+        let localMeta;
+        if (format === 'zip') {
+          zipBundle = await extractAudioZipBundle(srcPath, path.basename(srcPath));
+          localMeta = zipBundle.metadata;
+        } else if (format === 'pdf') {
+          localMeta = await extractLocalPdfMetadata(srcPath);
+        } else if (isAudiobookFormat(format)) {
+          localMeta = await extractLocalAudioMetadata(srcPath);
+        } else {
+          localMeta = await extractLocalEpubMetadata(srcPath);
+        }
 
-        if (abortRequested) break;
+        if (abortRequested) {
+          zipBundle?.cleanupStaging();
+          break;
+        }
 
         post({
           type: 'progress',
@@ -156,7 +171,10 @@ async function runScanPass(input: {
         });
         const { metadata, enriched } = await enrichMetadataOnline(localMeta);
 
-        if (abortRequested) break;
+        if (abortRequested) {
+          zipBundle?.cleanupStaging();
+          break;
+        }
 
         const destFilename = sanitizeFilename(metadata.title || path.basename(srcPath, ext), ext);
         const destPath = resolveCatalogueDestination({
@@ -177,6 +195,10 @@ async function runScanPass(input: {
         });
         log('info', `${progressTag} Moving "${relSrc}" -> "${relDest}"`);
         moveFileSafe(srcPath, destPath);
+        if (zipBundle) {
+          commitAudioBundleForZip(zipBundle.stagingDir, destPath);
+          zipBundle = null;
+        }
         const stat = fs.statSync(destPath);
 
         post({
@@ -207,6 +229,7 @@ async function runScanPass(input: {
         importedTitles.push(metadata.title);
         log('info', `${progressTag} Imported "${metadata.title}" by ${metadata.author} (${metadata.genre})`);
       } catch (err) {
+        zipBundle?.cleanupStaging();
         filesFailed++;
         log(
           'error',
@@ -247,12 +270,19 @@ async function runScanPass(input: {
 
         const ext = path.extname(full).toLowerCase();
         const format = getFormatFromExtension(ext) || 'epub';
-        const localMeta =
-          format === 'pdf'
-            ? await extractLocalPdfMetadata(full)
-            : isAudiobookFormat(format)
-              ? await extractLocalAudioMetadata(full)
-              : await extractLocalEpubMetadata(full);
+        let localMeta;
+        if (format === 'zip') {
+          const bundle = await extractAudioZipBundle(full, path.basename(full));
+          commitAudioBundleForZip(bundle.stagingDir, full);
+          await ensureAudioBundleForZip(full);
+          localMeta = bundle.metadata;
+        } else if (format === 'pdf') {
+          localMeta = await extractLocalPdfMetadata(full);
+        } else if (isAudiobookFormat(format)) {
+          localMeta = await extractLocalAudioMetadata(full);
+        } else {
+          localMeta = await extractLocalEpubMetadata(full);
+        }
         const { metadata, enriched } = await enrichMetadataOnline(localMeta);
         const stat = fs.statSync(full);
 

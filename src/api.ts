@@ -2,6 +2,7 @@ import {
   AUDIOBOOK_FORMATS,
   type AdminOverview,
   type AudioChapter,
+  type AudioTrack,
   type Book,
   type DuplicateGroup,
   type FacetItem,
@@ -209,7 +210,12 @@ export async function fetchAudioStreamUrl(bookId: number): Promise<string> {
 
 export async function fetchAudioChapters(
   bookId: number
-): Promise<{ durationSeconds: number; chapters: AudioChapter[] }> {
+): Promise<{
+  durationSeconds: number;
+  isMultiTrack?: boolean;
+  chapters: AudioChapter[];
+  tracks?: AudioTrack[];
+}> {
   return apiRequest(`/api/books/${bookId}/chapters`);
 }
 

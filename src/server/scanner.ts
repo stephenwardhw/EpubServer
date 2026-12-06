@@ -131,12 +131,12 @@ export function collectBookFiles(dir: string, baseRoot: string): string[] {
   if (!fs.existsSync(dir)) return results;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
     const full = path.resolve(dir, entry.name);
     if (!isPathInside(baseRoot, full)) continue;
     if (entry.isDirectory()) {
       results.push(...collectBookFiles(full, baseRoot));
     } else if (entry.isFile()) {
-      if (entry.name.startsWith('.tmp-')) continue;
       const ext = path.extname(entry.name).toLowerCase();
       if ((SUPPORTED_BOOK_EXTENSIONS as readonly string[]).includes(ext)) {
         results.push(full);

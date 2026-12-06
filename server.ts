@@ -32,6 +32,13 @@ import {
   resolveCatalogueDestination,
   SUPPORTED_BOOK_EXTENSIONS,
 } from './src/server/config.ts';
+import {
+  commitAudioBundleForZip,
+  ensureAudioBundleForZip,
+  extractAudioZipBundle,
+  type ExtractedZipBundle,
+  removeAudioBundleForZip,
+} from './src/server/audioBundle.ts';
 import { dbAll, dbGet, dbRun, dbStatus, getSetting, initDatabase, setSetting } from './src/server/db.ts';
 import { detectDuplicateBookGroups } from './src/server/duplicates.ts';
 import { streamFileWithRange } from './src/server/httpStream.ts';
@@ -756,14 +763,107 @@ async function startServer() {
       return;
     }
     if (!isAudiobookFormat(book.format)) {
-      res.json({ durationSeconds: 0, chapters: [] });
+      res.json({ durationSeconds: 0, isMultiTrack: false, chapters: [], tracks: [] });
       return;
     }
+
+    if (book.format === 'zip') {
+      try {
+        const { manifest } = await ensureAudioBundleForZip(book.file_path);
+        const ticket = req.user ? createStreamTicket(req.user.id, id) : '';
+        const tracks = manifest.tracks.map((t) => ({
+          index: t.index,
+          title: t.title,
+          format: t.format,
+          durationSeconds: t.durationSeconds,
+          startSeconds: t.startSeconds,
+          streamUrl: ticket
+            ? `/api/books/${id}/tracks/${t.index}?ticket=${encodeURIComponent(ticket)}`
+            : `/api/books/${id}/tracks/${t.index}`,
+        }));
+        const chapters = manifest.tracks.map((t) => ({
+          title: t.title,
+          startSeconds: t.startSeconds,
+          trackIndex: t.index,
+          durationSeconds: t.durationSeconds,
+        }));
+        res.json({
+          durationSeconds: manifest.totalDurationSeconds || Number(book.duration_seconds || 0),
+          isMultiTrack: true,
+          chapters,
+          tracks,
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to extract audiobook ZIP tracks.',
+        });
+      }
+      return;
+    }
+
     const chapters = await extractAudioChapters(book.file_path);
     res.json({
       durationSeconds: Number(book.duration_seconds || 0),
+      isMultiTrack: false,
       chapters,
+      tracks: [],
     });
+  });
+
+  app.get('/api/books/:id/tracks/:trackIndex', async (req, res) => {
+    const id = Number(req.params.id);
+    const trackIndex = Number(req.params.trackIndex);
+    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(trackIndex) || trackIndex < 0) {
+      res.status(400).json({ error: 'Invalid book or track ID' });
+      return;
+    }
+
+    const access = await authorizeBookContentAccess(req, id);
+    if (!access.allowed) {
+      res.status(401).json({
+        error: config.publicCatalogOpen
+          ? 'Reader sign-in required to stream audiobooks outside the local VPN.'
+          : 'Please sign in with a Reader or Administrator account to access books.',
+        requiresReaderAuth: true,
+      });
+      return;
+    }
+
+    const book = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!book || !fs.existsSync(book.file_path) || !isPathInside(config.libraryDir, book.file_path)) {
+      res.status(404).json({ error: 'Book file missing from local storage.' });
+      return;
+    }
+    if (book.format !== 'zip') {
+      res.status(400).json({ error: 'This volume is not a multi-track ZIP audiobook.' });
+      return;
+    }
+
+    try {
+      const { bundleDir, manifest } = await ensureAudioBundleForZip(book.file_path);
+      const track = manifest.tracks.find((t) => t.index === trackIndex);
+      if (!track) {
+        res.status(404).json({ error: 'Audio track not found.' });
+        return;
+      }
+      const trackPath = path.resolve(bundleDir, path.basename(track.filename));
+      if (!isPathInside(bundleDir, trackPath) || !fs.existsSync(trackPath)) {
+        res.status(404).json({ error: 'Extracted track file missing from storage.' });
+        return;
+      }
+      streamFileWithRange({
+        req,
+        res,
+        filePath: trackPath,
+        mimeType: getMimeTypeForFormat(track.format),
+        disposition: 'inline',
+        downloadName: track.filename,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to stream audiobook track.',
+      });
+    }
   });
 
   app.get('/api/books/:id/content/:filename?', async (req, res) => {
@@ -929,6 +1029,9 @@ async function startServer() {
     for (const id of ids) {
       const existing = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
       if (!existing) continue;
+      if (existing.format === 'zip') {
+        removeAudioBundleForZip(existing.file_path);
+      }
       if (fs.existsSync(existing.file_path) && isPathInside(config.libraryDir, existing.file_path)) {
         fs.unlinkSync(existing.file_path);
         pruneEmptySubdirs(path.dirname(existing.file_path), config.libraryDir);
@@ -1141,6 +1244,9 @@ async function startServer() {
       return;
     }
 
+    if (existing.format === 'zip') {
+      removeAudioBundleForZip(existing.file_path);
+    }
     if (fs.existsSync(existing.file_path) && isPathInside(config.libraryDir, existing.file_path)) {
       fs.unlinkSync(existing.file_path);
       pruneEmptySubdirs(path.dirname(existing.file_path), config.libraryDir);
@@ -1157,6 +1263,7 @@ async function startServer() {
     }
 
     const uploadedTempPath = req.file.path;
+    let pendingZipBundle: ExtractedZipBundle | null = null;
     try {
       const original = req.file.originalname || 'upload.epub';
       const ext = path.extname(original).toLowerCase();
@@ -1173,6 +1280,17 @@ async function startServer() {
       const filename = sanitizeFilename(baseName, ext);
 
       if (target === 'inbox') {
+        if (format === 'zip') {
+          try {
+            const checkBundle = await extractAudioZipBundle(uploadedTempPath, original);
+            checkBundle.cleanupStaging();
+          } catch (zipErr) {
+            res.status(400).json({
+              error: zipErr instanceof Error ? zipErr.message : 'Invalid audiobook ZIP archive.',
+            });
+            return;
+          }
+        }
         const inboxDest = path.resolve(config.watchDir, filename);
         if (!isPathInside(config.watchDir, inboxDest)) {
           res.status(400).json({ error: 'Invalid target path' });
@@ -1189,12 +1307,25 @@ async function startServer() {
 
       logInfo('upload', `Processing uploaded ${format.toUpperCase()} "${original}" (${(req.file.size / 1024).toFixed(1)} KB)...`);
 
-      const localMeta =
-        format === 'pdf'
-          ? await extractLocalPdfMetadata(uploadedTempPath)
-          : isAudiobookFormat(format)
-            ? await extractLocalAudioMetadata(uploadedTempPath)
-            : await extractLocalEpubMetadata(uploadedTempPath);
+      let localMeta;
+      if (format === 'zip') {
+        try {
+          pendingZipBundle = await extractAudioZipBundle(uploadedTempPath, original);
+          localMeta = pendingZipBundle.metadata;
+        } catch (zipErr) {
+          res.status(400).json({
+            error: zipErr instanceof Error ? zipErr.message : 'Invalid audiobook ZIP archive.',
+          });
+          return;
+        }
+      } else if (format === 'pdf') {
+        localMeta = await extractLocalPdfMetadata(uploadedTempPath);
+      } else if (isAudiobookFormat(format)) {
+        localMeta = await extractLocalAudioMetadata(uploadedTempPath, original);
+      } else {
+        localMeta = await extractLocalEpubMetadata(uploadedTempPath);
+      }
+
       const { metadata, enriched } = await enrichMetadataOnline(localMeta);
 
       const catDest = resolveCatalogueDestination({
@@ -1203,6 +1334,10 @@ async function startServer() {
         filename,
       });
       moveUploadedTempFile(uploadedTempPath, catDest);
+      if (pendingZipBundle) {
+        commitAudioBundleForZip(pendingZipBundle.stagingDir, catDest);
+        pendingZipBundle = null;
+      }
       logInfo('upload', `Stored "${metadata.title}" at ${path.relative(config.libraryDir, catDest)}`);
 
       const inserted = await dbRun(
@@ -1238,6 +1373,9 @@ async function startServer() {
         book: created ? serializeBook(created) : null,
       });
     } finally {
+      if (pendingZipBundle) {
+        pendingZipBundle.cleanupStaging();
+      }
       if (uploadedTempPath && fs.existsSync(uploadedTempPath)) {
         fs.unlinkSync(uploadedTempPath);
       }

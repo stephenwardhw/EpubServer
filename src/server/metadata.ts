@@ -320,8 +320,11 @@ export async function extractLocalPdfMetadata(filePath: string): Promise<Extract
   return result;
 }
 
-export async function extractLocalAudioMetadata(filePath: string): Promise<ExtractedMetadata> {
-  const fallback = inferFromFilename(filePath);
+export async function extractLocalAudioMetadata(
+  filePath: string,
+  originalFilename?: string
+): Promise<ExtractedMetadata> {
+  const fallback = inferFromFilename(originalFilename || filePath);
   const result: ExtractedMetadata = {
     title: fallback.title,
     author: fallback.author,

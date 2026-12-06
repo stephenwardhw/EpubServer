@@ -18,7 +18,7 @@ import {
   fetchAudioStreamUrl,
   saveReadingProgress,
 } from '../api';
-import type { AudioChapter, Book } from '../types';
+import type { AudioChapter, AudioTrack, Book } from '../types';
 import { BookCover } from './BookCover';
 
 interface AudioPlayerModalProps {
@@ -44,10 +44,14 @@ const SPEED_OPTIONS = [0.8, 1, 1.25, 1.5, 1.75, 2] as const;
 
 export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgressUpdated }: AudioPlayerModalProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const restoredPositionRef = useRef(false);
+  const initialRestoreAppliedRef = useRef(false);
+  const pendingSeekOffsetRef = useRef<number | null>(null);
+  const autoPlayNextRef = useRef(false);
   const lastSavedAtRef = useRef(0);
 
   const [streamUrl, setStreamUrl] = useState<string>('');
+  const [tracks, setTracks] = useState<AudioTrack[]>([]);
+  const [activeTrackIndex, setActiveTrackIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -67,6 +71,23 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
   const [sleepMinutes, setSleepMinutes] = useState<0 | 15 | 30 | 60>(0);
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0);
 
+  const isMultiTrack = tracks.length > 0;
+  const activeTrack = isMultiTrack ? tracks[activeTrackIndex] || tracks[0] : null;
+  const activeSrc = isMultiTrack ? activeTrack?.streamUrl || '' : streamUrl;
+
+  const findTrackIndexForGlobalTime = useCallback((trackList: AudioTrack[], globalSec: number): number => {
+    if (trackList.length === 0) return 0;
+    let found = 0;
+    for (let i = 0; i < trackList.length; i++) {
+      if (globalSec >= trackList[i].startSeconds) {
+        found = i;
+      } else {
+        break;
+      }
+    }
+    return found;
+  }, []);
+
   const persistProgress = useCallback(
     (timeVal: number, durVal: number, force = false) => {
       if (!isSignedIn) return;
@@ -85,21 +106,57 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
 
   useEffect(() => {
     let active = true;
-    restoredPositionRef.current = false;
+    initialRestoreAppliedRef.current = false;
+    pendingSeekOffsetRef.current = null;
+    autoPlayNextRef.current = false;
     setLoading(true);
     setError('');
+    setTracks([]);
+    setActiveTrackIndex(0);
 
     Promise.all([
-      fetchAudioStreamUrl(book.id),
-      fetchAudioChapters(book.id).catch(() => ({ durationSeconds: book.durationSeconds || 0, chapters: [] })),
+      book.format === 'zip' ? Promise.resolve('') : fetchAudioStreamUrl(book.id),
+      fetchAudioChapters(book.id).catch(() => ({
+        durationSeconds: book.durationSeconds || 0,
+        isMultiTrack: false,
+        chapters: [],
+        tracks: [],
+      })),
     ])
       .then(([url, chapterData]) => {
         if (!active) return;
+        const loadedTracks = chapterData.tracks || [];
         setStreamUrl(url);
+        setTracks(loadedTracks);
         setChapters(chapterData.chapters || []);
-        if (chapterData.durationSeconds > 0) {
-          setDuration((prev) => (prev > 0 ? prev : chapterData.durationSeconds));
+
+        const resolvedDuration =
+          chapterData.durationSeconds > 0 ? chapterData.durationSeconds : book.durationSeconds || 0;
+        if (resolvedDuration > 0) {
+          setDuration(resolvedDuration);
         }
+
+        const savedSec = Number(book.progress?.location || 0);
+        if (loadedTracks.length > 0) {
+          if (Number.isFinite(savedSec) && savedSec > 0 && (!resolvedDuration || savedSec < resolvedDuration - 2)) {
+            const idx = findTrackIndexForGlobalTime(loadedTracks, savedSec);
+            setActiveTrackIndex(idx);
+            pendingSeekOffsetRef.current = Math.max(0, savedSec - loadedTracks[idx].startSeconds);
+            setCurrentTime(savedSec);
+          } else {
+            setActiveTrackIndex(0);
+          }
+          if (loadedTracks.length > 1 && typeof window !== 'undefined' && window.innerWidth >= 1024) {
+            setShowChapters(true);
+          }
+        } else if (
+          Number.isFinite(savedSec) &&
+          savedSec > 0 &&
+          (!resolvedDuration || savedSec < resolvedDuration - 2)
+        ) {
+          pendingSeekOffsetRef.current = savedSec;
+        }
+
         setLoading(false);
       })
       .catch((err) => {
@@ -111,20 +168,20 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
     return () => {
       active = false;
     };
-  }, [book.id, book.durationSeconds]);
+  }, [book.id, book.format, book.durationSeconds, book.progress?.location, findTrackIndexForGlobalTime]);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.playbackRate = playbackRate;
-  }, [playbackRate, streamUrl]);
+  }, [playbackRate, activeSrc]);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.volume = volume;
     audio.muted = muted;
-  }, [volume, muted, streamUrl]);
+  }, [volume, muted, activeSrc]);
 
   useEffect(() => {
     if (sleepMinutes === 0) {
@@ -134,6 +191,13 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
     setSleepRemainingSec(sleepMinutes * 60);
   }, [sleepMinutes]);
 
+  const getCurrentGlobalPosition = useCallback(() => {
+    const audio = audioRef.current;
+    const trackOffset = activeTrack ? activeTrack.startSeconds : 0;
+    if (!audio) return currentTime;
+    return trackOffset + (Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
+  }, [activeTrack, currentTime]);
+
   useEffect(() => {
     if (sleepMinutes === 0 || !isPlaying) return;
     const timer = window.setInterval(() => {
@@ -142,7 +206,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           const audio = audioRef.current;
           if (audio) {
             audio.pause();
-            persistProgress(audio.currentTime, audio.duration || duration, true);
+            persistProgress(getCurrentGlobalPosition(), duration, true);
           }
           setSleepMinutes(0);
           return 0;
@@ -151,20 +215,21 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [sleepMinutes, isPlaying, duration, persistProgress]);
+  }, [sleepMinutes, isPlaying, duration, persistProgress, getCurrentGlobalPosition]);
 
   const handleClose = useCallback(() => {
     const audio = audioRef.current;
     if (audio) {
-      persistProgress(audio.currentTime, audio.duration || duration, true);
+      const totalDur = isMultiTrack ? duration : audio.duration || duration;
+      persistProgress(getCurrentGlobalPosition(), totalDur, true);
       audio.pause();
     }
     onClose();
-  }, [duration, onClose, persistProgress]);
+  }, [duration, isMultiTrack, onClose, persistProgress, getCurrentGlobalPosition]);
 
   const togglePlayPause = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio || !streamUrl) return;
+    if (!audio || !activeSrc) return;
     if (audio.paused) {
       audio.play().catch((err) => {
         setError(err instanceof Error ? err.message : 'Playback could not be started.');
@@ -172,28 +237,53 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
     } else {
       audio.pause();
     }
-  }, [streamUrl]);
+  }, [activeSrc]);
 
   const seekTo = useCallback(
-    (seconds: number) => {
+    (seconds: number, forcePlay?: boolean) => {
       const audio = audioRef.current;
       if (!audio) return;
+
+      if (isMultiTrack) {
+        const clamped = Math.max(0, duration > 0 ? Math.min(seconds, duration) : seconds);
+        const targetIdx = findTrackIndexForGlobalTime(tracks, clamped);
+        const offsetInTrack = Math.max(0, clamped - tracks[targetIdx].startSeconds);
+
+        if (targetIdx === activeTrackIndex) {
+          const trackMax = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : offsetInTrack + 1;
+          audio.currentTime = Math.min(offsetInTrack, trackMax);
+          setCurrentTime(clamped);
+          persistProgress(clamped, duration, true);
+          if (forcePlay && audio.paused) {
+            audio.play().catch(() => {});
+          }
+        } else {
+          autoPlayNextRef.current = forcePlay ?? !audio.paused;
+          pendingSeekOffsetRef.current = offsetInTrack;
+          setActiveTrackIndex(targetIdx);
+          setCurrentTime(clamped);
+          persistProgress(clamped, duration, true);
+        }
+        return;
+      }
+
       const maxDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
       const clamped = Math.max(0, maxDur > 0 ? Math.min(seconds, maxDur) : seconds);
       audio.currentTime = clamped;
       setCurrentTime(clamped);
       persistProgress(clamped, maxDur, true);
+      if (forcePlay && audio.paused) {
+        audio.play().catch(() => {});
+      }
     },
-    [duration, persistProgress]
+    [isMultiTrack, duration, tracks, activeTrackIndex, findTrackIndexForGlobalTime, persistProgress]
   );
 
   const skipBy = useCallback(
     (delta: number) => {
-      const audio = audioRef.current;
-      const base = audio ? audio.currentTime : currentTime;
-      seekTo(base + delta);
+      seekTo(getCurrentGlobalPosition() + delta);
     },
-    [currentTime, seekTo]
+    [getCurrentGlobalPosition, seekTo]
   );
 
   useEffect(() => {
@@ -223,11 +313,15 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
     effectiveDuration > 0 ? Math.min(100, Math.round((currentTime / effectiveDuration) * 100)) : 0;
 
   let activeChapterIndex = -1;
-  for (let i = 0; i < chapters.length; i++) {
-    if (currentTime >= chapters[i].startSeconds - 0.5) {
-      activeChapterIndex = i;
-    } else {
-      break;
+  if (isMultiTrack) {
+    activeChapterIndex = activeTrackIndex;
+  } else {
+    for (let i = 0; i < chapters.length; i++) {
+      if (currentTime >= chapters[i].startSeconds - 0.5) {
+        activeChapterIndex = i;
+      } else {
+        break;
+      }
     }
   }
   const activeChapter = activeChapterIndex >= 0 ? chapters[activeChapterIndex] : null;
@@ -263,7 +357,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
 
         <div className="flex items-center gap-2 shrink-0">
           <span className="hidden sm:inline-block text-xs font-mono uppercase tracking-wider text-stone-500 dark:text-stone-400 mr-1">
-            {book.format}
+            {book.format === 'zip' ? `ZIP · ${tracks.length || 1} Tracks` : book.format}
           </span>
           <button
             type="button"
@@ -290,7 +384,9 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
         {showChapters && chapters.length > 0 && (
           <aside className="w-80 border-r border-stone-200 dark:border-stone-800 bg-[#F5F2EB]/60 dark:bg-[#171513] overflow-y-auto p-4 shrink-0">
             <div className="flex items-center justify-between pb-3 mb-3 border-b border-stone-200 dark:border-stone-800">
-              <p className="text-xs font-mono uppercase tracking-wider text-stone-500">Chapters</p>
+              <p className="text-xs font-mono uppercase tracking-wider text-stone-500">
+                {isMultiTrack ? 'Tracks & Chapters' : 'Chapters'}
+              </p>
               <span className="text-xs font-mono tabular-nums text-stone-400">{chapters.length}</span>
             </div>
             <ol className="space-y-1">
@@ -300,16 +396,19 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
                   <li key={`${ch.title}-${ch.startSeconds}-${idx}`}>
                     <button
                       type="button"
-                      onClick={() => seekTo(ch.startSeconds)}
+                      onClick={() => seekTo(ch.startSeconds, true)}
                       className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                         isCurrent
                           ? 'bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FDBA74] font-semibold'
                           : 'text-stone-700 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-stone-800'
                       }`}
                     >
-                      <span className="truncate">{ch.title}</span>
+                      <span className="truncate">
+                        {isMultiTrack ? `${idx + 1}. ` : ''}
+                        {ch.title}
+                      </span>
                       <span className="font-mono tabular-nums text-[11px] opacity-75 shrink-0">
-                        {formatClock(ch.startSeconds)}
+                        {ch.durationSeconds ? formatClock(ch.durationSeconds) : formatClock(ch.startSeconds)}
                       </span>
                     </button>
                   </li>
@@ -342,7 +441,9 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
               <div className="flex-1 text-center sm:text-left space-y-2 min-w-0">
                 <div className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-[#9A3412] dark:text-[#FDBA74]">
                   <Headphones className="w-3.5 h-3.5" />
-                  Audiobook · {book.format.toUpperCase()}
+                  {book.format === 'zip'
+                    ? `Audiobook Bundle · ${tracks.length} ${tracks.length === 1 ? 'Track' : 'Tracks'}`
+                    : `Audiobook · ${book.format.toUpperCase()}`}
                 </div>
                 <h1 className="font-serif text-2xl sm:text-3xl font-medium leading-tight text-balance">
                   {book.title}
@@ -359,7 +460,8 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
                 )}
                 {activeChapter && (
                   <p className="text-xs text-stone-500 dark:text-stone-400 pt-1 truncate">
-                    Chapter: <span className="text-[#1C1917] dark:text-[#F5F2EB] font-medium">{activeChapter.title}</span>
+                    {isMultiTrack ? `Track ${activeTrackIndex + 1} of ${tracks.length}: ` : 'Chapter: '}
+                    <span className="text-[#1C1917] dark:text-[#F5F2EB] font-medium">{activeChapter.title}</span>
                   </p>
                 )}
               </div>
@@ -398,7 +500,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
 
                 <button
                   type="button"
-                  disabled={loading || !streamUrl}
+                  disabled={loading || !activeSrc}
                   onClick={togglePlayPause}
                   aria-label={isPlaying ? 'Pause audiobook' : 'Play audiobook'}
                   className="w-14 h-14 rounded-full bg-[#9A3412] hover:bg-[#7C2D12] text-white flex items-center justify-center shadow-md transition-colors cursor-pointer disabled:opacity-40 shrink-0"
@@ -506,47 +608,65 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
       {/* Underlying HTML5 Audio Element */}
       <audio
         ref={audioRef}
-        src={streamUrl || undefined}
+        src={activeSrc || undefined}
         preload="metadata"
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
-          if (Number.isFinite(el.duration) && el.duration > 0) {
+          if (!isMultiTrack && Number.isFinite(el.duration) && el.duration > 0) {
             setDuration(el.duration);
           }
-          if (!restoredPositionRef.current) {
-            restoredPositionRef.current = true;
-            const savedSec = Number(book.progress?.location || 0);
-            if (
-              Number.isFinite(savedSec) &&
-              savedSec > 0 &&
-              (!el.duration || savedSec < el.duration - 2)
-            ) {
-              el.currentTime = savedSec;
-              setCurrentTime(savedSec);
+          if (pendingSeekOffsetRef.current !== null) {
+            const targetOffset = pendingSeekOffsetRef.current;
+            pendingSeekOffsetRef.current = null;
+            if (targetOffset > 0 && (!el.duration || targetOffset < el.duration - 0.5)) {
+              el.currentTime = targetOffset;
+              const offsetBase = activeTrack ? activeTrack.startSeconds : 0;
+              setCurrentTime(offsetBase + targetOffset);
             }
+          } else if (!initialRestoreAppliedRef.current) {
+            initialRestoreAppliedRef.current = true;
+          }
+          if (autoPlayNextRef.current) {
+            autoPlayNextRef.current = false;
+            el.play().catch(() => {});
           }
         }}
         onDurationChange={(e) => {
-          const dur = e.currentTarget.duration;
-          if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+          if (!isMultiTrack) {
+            const dur = e.currentTarget.duration;
+            if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+          }
         }}
         onTimeUpdate={(e) => {
           const el = e.currentTarget;
-          setCurrentTime(el.currentTime);
-          persistProgress(el.currentTime, el.duration || duration, false);
+          const trackOffset = activeTrack ? activeTrack.startSeconds : 0;
+          const globalTime = trackOffset + el.currentTime;
+          setCurrentTime(globalTime);
+          persistProgress(globalTime, isMultiTrack ? duration : el.duration || duration, false);
         }}
         onPlay={() => setIsPlaying(true)}
         onPause={(e) => {
           setIsPlaying(false);
-          persistProgress(e.currentTarget.currentTime, e.currentTarget.duration || duration, true);
+          const trackOffset = activeTrack ? activeTrack.startSeconds : 0;
+          const globalTime = trackOffset + e.currentTarget.currentTime;
+          persistProgress(globalTime, isMultiTrack ? duration : e.currentTarget.duration || duration, true);
         }}
         onEnded={(e) => {
+          if (isMultiTrack && activeTrackIndex < tracks.length - 1) {
+            const nextIdx = activeTrackIndex + 1;
+            pendingSeekOffsetRef.current = 0;
+            autoPlayNextRef.current = true;
+            setActiveTrackIndex(nextIdx);
+            setCurrentTime(tracks[nextIdx].startSeconds);
+            persistProgress(tracks[nextIdx].startSeconds, duration, true);
+            return;
+          }
           setIsPlaying(false);
-          const dur = e.currentTarget.duration || duration;
+          const dur = isMultiTrack ? duration : e.currentTarget.duration || duration;
           persistProgress(dur, dur, true);
         }}
         onError={() => {
-          if (streamUrl) {
+          if (activeSrc) {
             setError('Your browser could not decode this audio stream format directly. Try downloading the file.');
           }
         }}
