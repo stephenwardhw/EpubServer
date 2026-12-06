@@ -85,6 +85,9 @@ type AdminSection =
   | 'users'
   | 'security';
 
+const BOOK_UPLOAD_ACCEPT =
+  '.epub,.pdf,.zip,.ZIP,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav,application/zip,application/x-zip-compressed,application/x-zip,application/epub+zip,application/pdf,audio/*';
+
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
@@ -930,8 +933,8 @@ export function AdminConsole({
               <div>
                 <h2 className="text-sm font-semibold">Upload E-Books or Audiobooks Directly</h2>
                 <p className="text-xs text-stone-500">
-                  Accepts EPUB, PDF, M4B, M4A, MP3, OGG, Opus, FLAC, AAC, WAV, and audiobook ZIP archives (e.g. LibriVox).
-                  Metadata, covers, and chapters are extracted automatically.
+                  Supported upload types: EPUB, PDF, ZIP (multi-file audiobook archives such as LibriVox), M4B, M4A,
+                  MP3, OGG, Opus, FLAC, AAC, and WAV. Metadata, covers, and chapters are extracted automatically.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
@@ -949,7 +952,7 @@ export function AdminConsole({
                   {uploading ? 'Uploading...' : 'Select Book / Audio'}
                   <input
                     type="file"
-                    accept=".epub,.pdf,.zip,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav"
+                    accept={BOOK_UPLOAD_ACCEPT}
                     className="hidden"
                     disabled={uploading}
                     onChange={(e) => {
@@ -1616,7 +1619,7 @@ export function AdminConsole({
                     Upload to Inbox
                     <input
                       type="file"
-                      accept=".epub,.pdf,.zip,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav"
+                      accept={BOOK_UPLOAD_ACCEPT}
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
@@ -1696,7 +1699,7 @@ export function AdminConsole({
                         : watcherStatus.scanning
                           ? 'Preparing scan pass...'
                           : watcherStatus.running
-                            ? 'Idle — watching inbox for new EPUB, PDF & audiobook files'
+                            ? 'Idle — watching inbox for new EPUB, PDF, ZIP & audiobook files'
                             : 'Watcher paused — press Start Watcher to resume scheduled scans'}
                     </span>
                     <span className="font-mono tabular-nums text-stone-500">
