@@ -165,8 +165,10 @@ export default function App() {
           user={user}
           hasAdmin={hasAdmin}
           buildVersion={meta?.buildVersion || '1.2.0'}
+          refreshSignal={refreshSignal}
           onBackToLibrary={() => navigate('library')}
           onOpenAuth={(mode) => openAuthModal(mode)}
+          onReadBook={(book) => setActiveBook(book)}
           onCatalogChanged={() => {
             setRefreshSignal((s) => s + 1);
             void refreshMetaAndAuth();

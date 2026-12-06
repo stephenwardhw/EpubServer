@@ -960,9 +960,23 @@ async function startServer() {
     }
   });
 
-  adminRouter.get('/books', async (_req, res) => {
+  adminRouter.get('/books', async (req, res) => {
     const books = await dbAll<BookRow>('SELECT * FROM books ORDER BY id DESC');
-    res.json({ books: books.map((b) => serializeBook(b)) });
+    const progressMap = new Map<number, { location: string; percentage: number; updatedAt?: string }>();
+    if (req.user) {
+      const progRows = await dbAll<{ book_id: number; location: string; percentage: number; updated_at: string }>(
+        'SELECT book_id, location, percentage, updated_at FROM reading_progress WHERE user_id = ?',
+        [req.user.id]
+      );
+      for (const p of progRows) {
+        progressMap.set(p.book_id, {
+          location: p.location,
+          percentage: Number(p.percentage || 0),
+          updatedAt: p.updated_at,
+        });
+      }
+    }
+    res.json({ books: books.map((b) => serializeBook(b, progressMap.get(b.id))) });
   });
 
   adminRouter.patch('/books/:id', async (req, res) => {

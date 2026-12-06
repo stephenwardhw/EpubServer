@@ -68,8 +68,10 @@ interface AdminConsoleProps {
   user: User | null;
   hasAdmin: boolean;
   buildVersion: string;
+  refreshSignal?: number;
   onBackToLibrary: () => void;
   onOpenAuth: (mode?: 'login' | 'setup-admin') => void;
+  onReadBook: (book: Book) => void;
   onCatalogChanged: () => void;
 }
 
@@ -110,8 +112,10 @@ export function AdminConsole({
   user,
   hasAdmin,
   buildVersion,
+  refreshSignal = 0,
   onBackToLibrary,
   onOpenAuth,
+  onReadBook,
   onCatalogChanged,
 }: AdminConsoleProps) {
   const [section, setSection] = useState<AdminSection>('overview');
@@ -242,6 +246,13 @@ export function AdminConsole({
   useEffect(() => {
     loadAdminData();
   }, [loadAdminData]);
+
+  useEffect(() => {
+    if (!refreshSignal || !user || user.role !== 'admin') return;
+    fetchAdminBooks()
+      .then((res) => setBooks(res.books))
+      .catch(() => {});
+  }, [refreshSignal, user]);
 
   useEffect(() => {
     if (section === 'duplicates' && user?.role === 'admin') {
@@ -969,7 +980,14 @@ export function AdminConsole({
                     {books.map((book) => (
                       <tr key={book.id} className="hover:bg-stone-50/70 dark:hover:bg-stone-900/40">
                         <td className="py-3 px-4 font-medium text-stone-900 dark:text-stone-100 max-w-xs truncate">
-                          {book.title}
+                          <button
+                            type="button"
+                            onClick={() => onReadBook(book)}
+                            title={`Open "${book.title}" in reader`}
+                            className="text-left max-w-full truncate font-medium text-[#9A3412] dark:text-[#FDBA74] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded cursor-pointer"
+                          >
+                            {book.title}
+                          </button>
                         </td>
                         <td className="py-3 px-4 text-stone-600 dark:text-stone-300">{book.author}</td>
                         <td className="py-3 px-4 text-stone-600 dark:text-stone-300 max-w-[12rem] truncate">
