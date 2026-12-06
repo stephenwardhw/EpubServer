@@ -28,6 +28,7 @@ export interface User {
   email: string;
   role: UserRole;
   is_active: number;
+  email_verified?: number;
   created_at: string;
 }
 
@@ -65,6 +66,8 @@ export interface FacetItem {
 export interface ServerMeta {
   buildVersion: string;
   publicCatalogOpen: boolean;
+  privateServer: boolean;
+  smtpConfigured: boolean;
   hasAdmin: boolean;
   opdsUrl: string;
   openSearchUrl: string;
@@ -115,6 +118,7 @@ export interface AdminOverview {
     audioCount: number;
     userCount: number;
     inboxPendingCount: number;
+    duplicateGroupsCount: number;
   };
   database: {
     configuredClient: 'mysql' | 'sqlite';
@@ -136,8 +140,24 @@ export interface AdminOverview {
     allowedCidrs: string[];
   };
   publicCatalogOpen: boolean;
+  privateServer: boolean;
+  smtp: {
+    configured: boolean;
+    host: string;
+    port: number;
+    secure: boolean;
+    user: string;
+    from: string;
+  };
   watcherStatus: WatcherStatus;
   scanLogs: ScanLog[];
+}
+
+export interface DuplicateGroup {
+  groupKey: string;
+  reason: string;
+  suggestedKeepId: number;
+  books: Book[];
 }
 
 export interface InternetBookResult {

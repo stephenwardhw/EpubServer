@@ -1,5 +1,6 @@
+import { CheckCircle2, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { fetchAuthStatus, fetchServerMeta, setAuthToken } from './api';
+import { fetchAuthStatus, fetchServerMeta, setAuthToken, verifyEmailToken } from './api';
 import { AdminConsole } from './components/AdminConsole';
 import { AudioPlayerModal } from './components/AudioPlayerModal';
 import { AuthModal } from './components/AuthModal';
@@ -25,11 +26,20 @@ export default function App() {
   const [showOpdsModal, setShowOpdsModal] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'setup-admin' | null>(null);
   const [authReason, setAuthReason] = useState<string>('');
+  const [authInitialError, setAuthInitialError] = useState<string>('');
+  const [verificationNotice, setVerificationNotice] = useState<string>('');
   const [refreshSignal, setRefreshSignal] = useState(0);
 
-  const openAuthModal = (mode?: 'login' | 'register' | 'setup-admin', reason = '') => {
+  const openAuthModal = (mode?: 'login' | 'register' | 'setup-admin', reason = '', initialError = '') => {
+    const resolvedMode =
+      !hasAdmin && mode !== 'setup-admin'
+        ? 'setup-admin'
+        : hasAdmin && meta?.privateServer && mode === 'register'
+          ? 'login'
+          : mode || (hasAdmin ? 'login' : 'setup-admin');
     setAuthReason(reason);
-    setAuthModalMode(mode || (hasAdmin ? 'login' : 'setup-admin'));
+    setAuthInitialError(initialError);
+    setAuthModalMode(resolvedMode);
   };
 
   const refreshMetaAndAuth = useCallback(async () => {
@@ -46,6 +56,42 @@ export default function App() {
   useEffect(() => {
     refreshMetaAndAuth();
   }, [refreshMetaAndAuth]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('verifyToken');
+    if (!token) return;
+
+    params.delete('verifyToken');
+    const cleanSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+
+    let active = true;
+    verifyEmailToken(token)
+      .then((res) => {
+        if (!active) return;
+        if (res.user) {
+          setUser(res.user);
+          setHasAdmin(true);
+        }
+        setVerificationNotice(
+          `Email verified for ${res.user?.username || 'your account'}. You are now signed in.`
+        );
+        setRefreshSignal((s) => s + 1);
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Verification link is invalid or expired.';
+        setAuthReason('');
+        setAuthInitialError(msg);
+        setAuthModalMode('login');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const onPop = () => {
@@ -95,6 +141,25 @@ export default function App() {
         user={user}
       />
 
+      {verificationNotice && (
+        <div className="max-w-7xl mx-auto px-6 pt-4">
+          <div className="border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 rounded-lg px-4 py-3 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+              <span>{verificationNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVerificationNotice('')}
+              aria-label="Dismiss verification confirmation"
+              className="p-1 rounded hover:bg-emerald-200/50 dark:hover:bg-emerald-900/50 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {route === 'admin' ? (
         <AdminConsole
           user={user}
@@ -102,7 +167,10 @@ export default function App() {
           buildVersion={meta?.buildVersion || '1.2.0'}
           onBackToLibrary={() => navigate('library')}
           onOpenAuth={(mode) => openAuthModal(mode)}
-          onCatalogChanged={() => setRefreshSignal((s) => s + 1)}
+          onCatalogChanged={() => {
+            setRefreshSignal((s) => s + 1);
+            void refreshMetaAndAuth();
+          }}
         />
       ) : (
         <PublicLibrary
@@ -155,17 +223,22 @@ export default function App() {
       {authModalMode && (
         <AuthModal
           hasAdmin={hasAdmin}
+          privateServer={Boolean(meta?.privateServer)}
+          smtpConfigured={meta ? meta.smtpConfigured : true}
           initialMode={authModalMode}
           reason={authReason}
+          initialError={authInitialError}
           onSuccess={(loggedUser) => {
             setUser(loggedUser);
             setHasAdmin(true);
             setAuthReason('');
+            setAuthInitialError('');
             setAuthModalMode(null);
             setRefreshSignal((s) => s + 1);
           }}
           onClose={() => {
             setAuthReason('');
+            setAuthInitialError('');
             setAuthModalMode(null);
           }}
         />

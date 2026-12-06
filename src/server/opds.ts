@@ -68,7 +68,8 @@ function renderAcquisitionEntries(books: OpdsBookRow[], baseUrl: string): string
   return books
     .map((book) => {
       const mimeType = getMimeTypeForFormat(book.format);
-      const downloadUrl = `${baseUrl}/opds/download/${book.id}`;
+      const downloadFilename = formatBookDownloadFilename(book.author, book.title, book.format);
+      const downloadUrl = `${baseUrl}/opds/download/${book.id}/${encodeURIComponent(downloadFilename)}`;
       const coverTag = book.cover_path
         ? `\n    <link rel="http://opds-spec.org/image" href="${escapeXml(
             book.cover_path.startsWith('http') ? book.cover_path : `${baseUrl}${book.cover_path}`
@@ -431,7 +432,7 @@ export function createOpdsRouter(): express.Router {
     );
   });
 
-  router.get('/download/:id', async (req, res) => {
+  router.get('/download/:id/:filename?', async (req, res) => {
     if (!req.user) {
       const vpn = await getVpnStatus(req);
       if (!vpn.matchesVpnCidr) {

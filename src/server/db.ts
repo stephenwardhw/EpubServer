@@ -197,6 +197,9 @@ async function createSchema(): Promise<void> {
         password_hash TEXT NOT NULL,
         role VARCHAR(16) NOT NULL DEFAULT 'reader',
         is_active TINYINT(1) NOT NULL DEFAULT 1,
+        email_verified TINYINT(1) NOT NULL DEFAULT 1,
+        verification_token_hash VARCHAR(128) NOT NULL DEFAULT '',
+        verification_expires_at DATETIME NULL DEFAULT NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
@@ -270,6 +273,9 @@ async function createSchema(): Promise<void> {
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'reader',
         is_active INTEGER NOT NULL DEFAULT 1,
+        email_verified INTEGER NOT NULL DEFAULT 1,
+        verification_token_hash TEXT NOT NULL DEFAULT '',
+        verification_expires_at TEXT DEFAULT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
@@ -328,7 +334,43 @@ async function createSchema(): Promise<void> {
     `);
   }
 
+  await ensureUsersExtraColumns();
   await ensureBooksExtraColumns();
+}
+
+async function ensureUsersExtraColumns(): Promise<void> {
+  if (dbStatus.activeClient === 'mysql' && mysqlPool) {
+    const [cols] = await mysqlPool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users'`,
+      [config.mysql.database]
+    );
+    const names = new Set((cols as Array<{ COLUMN_NAME: string }>).map((c) => c.COLUMN_NAME.toLowerCase()));
+    if (!names.has('email_verified')) {
+      await mysqlPool.query(`ALTER TABLE users ADD COLUMN email_verified TINYINT(1) NOT NULL DEFAULT 1 AFTER is_active`);
+    }
+    if (!names.has('verification_token_hash')) {
+      await mysqlPool.query(
+        `ALTER TABLE users ADD COLUMN verification_token_hash VARCHAR(128) NOT NULL DEFAULT '' AFTER email_verified`
+      );
+    }
+    if (!names.has('verification_expires_at')) {
+      await mysqlPool.query(
+        `ALTER TABLE users ADD COLUMN verification_expires_at DATETIME NULL DEFAULT NULL AFTER verification_token_hash`
+      );
+    }
+  } else if (sqliteDb) {
+    const cols = sqliteDb.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
+    const names = new Set(cols.map((c) => c.name.toLowerCase()));
+    if (!names.has('email_verified')) {
+      sqliteDb.exec(`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1`);
+    }
+    if (!names.has('verification_token_hash')) {
+      sqliteDb.exec(`ALTER TABLE users ADD COLUMN verification_token_hash TEXT NOT NULL DEFAULT ''`);
+    }
+    if (!names.has('verification_expires_at')) {
+      sqliteDb.exec(`ALTER TABLE users ADD COLUMN verification_expires_at TEXT DEFAULT NULL`);
+    }
+  }
 }
 
 async function ensureBooksExtraColumns(): Promise<void> {

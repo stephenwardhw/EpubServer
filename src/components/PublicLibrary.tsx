@@ -1,8 +1,22 @@
-import { BookOpen, Download, Headphones, Lock, Moon, Search, Smartphone, Sun, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Headphones,
+  Lock,
+  Moon,
+  Search,
+  Smartphone,
+  Sun,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { downloadBookFile, fetchBooks } from '../api';
 import { isAudiobookFormat, type Book, type FacetItem, type ServerMeta, type User } from '../types';
 import { BookCover } from './BookCover';
+
+type PageSizeOption = 10 | 25 | 50 | 100 | 'all';
 
 interface PublicLibraryProps {
   meta: ServerMeta | null;
@@ -57,6 +71,70 @@ export function PublicLibrary({
   const [selectedFormat, setSelectedFormat] = useState<'all' | 'epub' | 'pdf' | 'audio'>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'series'>('grid');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(25);
+  const [currentPage, setCurrentPage] = useState(1);
+
+  const genreBarRef = useRef<HTMLDivElement | null>(null);
+  const genreMeasureRef = useRef<HTMLDivElement | null>(null);
+  const [visibleGenreCount, setVisibleGenreCount] = useState<number>(8);
+
+  const sortedGenres = useMemo(
+    () => [...genres].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+    [genres]
+  );
+
+  const recomputeVisibleGenres = useCallback(() => {
+    const container = genreBarRef.current;
+    const measure = genreMeasureRef.current;
+    if (!container || !measure) return;
+    const available = container.clientWidth;
+    if (available <= 0) return;
+
+    const gap = 8;
+    const allEl = measure.querySelector<HTMLElement>('[data-measure="all"]');
+    const moreEl = measure.querySelector<HTMLElement>('[data-measure="more"]');
+    const genreEls = Array.from(measure.querySelectorAll<HTMLElement>('[data-measure="genre"]'));
+
+    const allWidth = allEl ? allEl.offsetWidth : 90;
+    const moreWidth = Math.max(moreEl ? moreEl.offsetWidth : 156, 156);
+
+    let totalAllWidth = allWidth;
+    for (const el of genreEls) {
+      totalAllWidth += gap + el.offsetWidth;
+    }
+    if (totalAllWidth <= available) {
+      setVisibleGenreCount(genreEls.length);
+      return;
+    }
+
+    let used = allWidth;
+    let count = 0;
+    for (const el of genreEls) {
+      const w = el.offsetWidth;
+      if (used + gap + w + gap + moreWidth <= available) {
+        used += gap + w;
+        count += 1;
+      } else {
+        break;
+      }
+    }
+    setVisibleGenreCount(count);
+  }, []);
+
+  useLayoutEffect(() => {
+    recomputeVisibleGenres();
+    const el = genreBarRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      recomputeVisibleGenres();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [sortedGenres, recomputeVisibleGenres]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [query, selectedGenre, selectedAuthor, selectedSeries, selectedFormat, viewMode, pageSize]);
 
   useEffect(() => {
     let active = true;
@@ -98,6 +176,35 @@ export function PublicLibrary({
 
   const featuredBook = books[0] || null;
   const requiresReaderAuthForDownload = Boolean(meta && !meta.inLocalVpn && !user);
+
+  const visibleGenres = sortedGenres.slice(0, visibleGenreCount);
+  const overflowGenres = sortedGenres.slice(visibleGenreCount);
+  const selectedInOverflow = overflowGenres.some((g) => g.name === selectedGenre);
+
+  const totalBooks = books.length;
+  const effectivePageSize = pageSize === 'all' ? Math.max(1, totalBooks) : pageSize;
+  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(totalBooks / effectivePageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStartIndex = totalBooks === 0 ? 0 : (safePage - 1) * effectivePageSize;
+  const pageEndIndex = pageSize === 'all' ? totalBooks : Math.min(totalBooks, pageStartIndex + effectivePageSize);
+  const pagedBooks = useMemo(
+    () => (pageSize === 'all' ? books : books.slice(pageStartIndex, pageEndIndex)),
+    [books, pageSize, pageStartIndex, pageEndIndex]
+  );
+
+  const pageNumbers = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    const items: Array<number | 'ellipsis'> = [1];
+    const start = Math.max(2, safePage - 1);
+    const end = Math.min(totalPages - 1, safePage + 1);
+    if (start > 2) items.push('ellipsis');
+    for (let p = start; p <= end; p++) items.push(p);
+    if (end < totalPages - 1) items.push('ellipsis');
+    items.push(totalPages);
+    return items;
+  }, [totalPages, safePage]);
 
   const handleDownload = async (book: Book) => {
     if (requiresReaderAuthForDownload) {
@@ -273,14 +380,45 @@ export function PublicLibrary({
           </div>
         </section>
 
-        {/* Genre Browse Tabs */}
+        {/* Genre Browse Tabs (Single Row, Largest Counts First + Overflow Dropdown) */}
         <section id="genre-browse" className="space-y-6">
-          <div className="flex items-center justify-between gap-4 flex-wrap">
-            <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center justify-between gap-4 relative">
+            {/* Hidden measurement strip for dynamic single-row fitting */}
+            <div
+              ref={genreMeasureRef}
+              aria-hidden="true"
+              className="fixed -left-[9999px] top-0 invisible pointer-events-none flex items-center gap-2 whitespace-nowrap"
+            >
+              <span data-measure="all" className="px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap">
+                All Genres
+              </span>
+              {sortedGenres.map((g) => (
+                <span
+                  key={`m-${g.name}`}
+                  data-measure="genre"
+                  className="px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap"
+                >
+                  {g.name} <span className="font-mono tabular-nums opacity-70">({g.count})</span>
+                </span>
+              ))}
+              <select
+                data-measure="more"
+                tabIndex={-1}
+                defaultValue="__more__"
+                className="px-3 py-1.5 text-xs font-medium rounded-md border border-stone-300"
+              >
+                <option value="__more__">More Genres (99)</option>
+              </select>
+            </div>
+
+            <div
+              ref={genreBarRef}
+              className="flex-1 min-w-0 flex items-center gap-2 overflow-hidden whitespace-nowrap"
+            >
               <button
                 type="button"
                 onClick={() => setSelectedGenre('all')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   selectedGenre === 'all'
                     ? 'bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917]'
                     : 'text-stone-600 dark:text-stone-400 hover:bg-stone-200/60 dark:hover:bg-stone-800'
@@ -288,12 +426,12 @@ export function PublicLibrary({
               >
                 All Genres
               </button>
-              {genres.map((g) => (
+              {visibleGenres.map((g) => (
                 <button
                   key={g.name}
                   type="button"
                   onClick={() => setSelectedGenre(g.name)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     selectedGenre === g.name
                       ? 'bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917]'
                       : 'text-stone-600 dark:text-stone-400 hover:bg-stone-200/60 dark:hover:bg-stone-800'
@@ -302,9 +440,32 @@ export function PublicLibrary({
                   {g.name} <span className="font-mono tabular-nums opacity-70">({g.count})</span>
                 </button>
               ))}
+              {overflowGenres.length > 0 && (
+                <select
+                  aria-label="More genres"
+                  value={selectedInOverflow ? selectedGenre : '__more__'}
+                  onChange={(e) => {
+                    if (e.target.value !== '__more__') {
+                      setSelectedGenre(e.target.value);
+                    }
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer shrink-0 focus:outline-none focus:ring-2 focus:ring-[#9A3412] ${
+                    selectedInOverflow
+                      ? 'bg-[#1C1917] text-white border-[#1C1917] dark:bg-[#F5F2EB] dark:text-[#1C1917] dark:border-[#F5F2EB]'
+                      : 'bg-white dark:bg-[#1A1816] text-stone-700 dark:text-stone-200 border-stone-300 dark:border-stone-700 hover:border-stone-400'
+                  }`}
+                >
+                  <option value="__more__">More Genres ({overflowGenres.length})</option>
+                  {overflowGenres.map((g) => (
+                    <option key={g.name} value={g.name}>
+                      {g.name} ({g.count})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
-            <p className="text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums">
+            <p className="text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums whitespace-nowrap shrink-0">
               {books.length} {books.length === 1 ? 'volume' : 'volumes'}
             </p>
           </div>
@@ -369,7 +530,7 @@ export function PublicLibrary({
             (() => {
               const grouped = new Map<string, Book[]>();
               const standalone: Book[] = [];
-              for (const b of books) {
+              for (const b of pagedBooks) {
                 if (b.series) {
                   const arr = grouped.get(b.series) || [];
                   arr.push(b);
@@ -538,7 +699,7 @@ export function PublicLibrary({
             })()
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-7 gap-y-10">
-              {books.map((book) => (
+              {pagedBooks.map((book) => (
                 <article key={book.id} className="group flex flex-col justify-between space-y-3">
                   <div className="space-y-3">
                     <button
@@ -623,6 +784,78 @@ export function PublicLibrary({
                   </div>
                 </article>
               ))}
+            </div>
+          )}
+
+          {/* Catalog Pagination & Page Size Bar */}
+          {!loading && !authRequiredError && !error && books.length > 0 && (
+            <div className="pt-6 border-t border-stone-200 dark:border-stone-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-stone-500 dark:text-stone-400">
+                <span className="font-mono tabular-nums">
+                  Showing {pageStartIndex + 1}–{pageEndIndex} of {totalBooks}
+                </span>
+                <label className="inline-flex items-center gap-2">
+                  <span>Per page</span>
+                  <select
+                    aria-label="Books per page"
+                    value={String(pageSize)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPageSize(val === 'all' ? 'all' : (Number(val) as PageSizeOption));
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+                  >
+                    <option value="10">10</option>
+                    <option value="25">25</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                    <option value="all">All</option>
+                  </select>
+                </label>
+              </div>
+
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="px-2.5 py-1.5 rounded-md border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Prev
+                  </button>
+                  {pageNumbers.map((item, idx) =>
+                    item === 'ellipsis' ? (
+                      <span key={`e-${idx}`} className="px-2 text-stone-400 font-mono">
+                        …
+                      </span>
+                    ) : (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => setCurrentPage(item)}
+                        className={`min-w-[2rem] px-2.5 py-1.5 rounded-md font-mono tabular-nums transition-colors cursor-pointer ${
+                          safePage === item
+                            ? 'bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917]'
+                            : 'border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="px-2.5 py-1.5 rounded-md border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    Next
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

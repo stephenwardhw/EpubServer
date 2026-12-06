@@ -3,6 +3,7 @@ import {
   type AdminOverview,
   type AudioChapter,
   type Book,
+  type DuplicateGroup,
   type FacetItem,
   type InternetBookResult,
   type ScanLog,
@@ -42,8 +43,16 @@ async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T>
   }
 
   if (!resp.ok) {
-    const errObj = data as { error?: string };
-    throw new Error(errObj.error || `Request failed (${resp.status})`);
+    const errObj = data as { error?: string; requiresEmailVerification?: boolean; email?: string };
+    const err = new Error(errObj.error || `Request failed (${resp.status})`) as Error & {
+      status?: number;
+      requiresEmailVerification?: boolean;
+      email?: string;
+    };
+    err.status = resp.status;
+    err.requiresEmailVerification = errObj.requiresEmailVerification;
+    err.email = errObj.email;
+    throw err;
   }
   return data as T;
 }
@@ -55,6 +64,8 @@ export async function fetchServerMeta(): Promise<ServerMeta> {
 export async function fetchAuthStatus(): Promise<{
   hasAdmin: boolean;
   publicCatalogOpen: boolean;
+  privateServer: boolean;
+  smtpConfigured: boolean;
   user: User | null;
 }> {
   return apiRequest('/api/auth/status');
@@ -77,12 +88,51 @@ export async function registerReader(input: {
   username: string;
   email: string;
   password: string;
-}): Promise<{ token: string; user: User }> {
-  const res = await apiRequest<{ token: string; user: User }>('/api/auth/register', {
+}): Promise<{
+  requiresVerification?: boolean;
+  email?: string;
+  message?: string;
+  token?: string;
+  user?: User;
+}> {
+  const res = await apiRequest<{
+    requiresVerification?: boolean;
+    email?: string;
+    message?: string;
+    token?: string;
+    user?: User;
+  }>('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify(input),
   });
-  setAuthToken(res.token);
+  if (res.token) {
+    setAuthToken(res.token);
+  }
+  return res;
+}
+
+export async function resendVerificationEmail(email: string): Promise<{ ok: boolean; message: string }> {
+  return apiRequest('/api/auth/resend-verification', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function verifyEmailToken(token: string): Promise<{
+  verified: boolean;
+  token: string | null;
+  user: User;
+}> {
+  const res = await apiRequest<{ verified: boolean; token: string | null; user: User }>(
+    '/api/auth/verify-email',
+    {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }
+  );
+  if (res.token) {
+    setAuthToken(res.token);
+  }
   return res;
 }
 
@@ -178,19 +228,19 @@ export async function downloadBookFile(book: Book): Promise<void> {
   if (authToken) {
     headers.set('Authorization', `Bearer ${authToken}`);
   }
-  const resp = await fetch(`/api/books/${book.id}/content?download=1`, { headers });
+  // Request a direct HTTP(S) ticketed download URL whose path ends in "Author - Title.ext"
+  // so both web browsers and Moon+ Reader / Android WebView download over HTTPS without blob: URLs.
+  const resp = await fetch(`/api/books/${book.id}/stream-ticket?download=1`, { headers });
   if (!resp.ok) {
     throw await parseBinaryError(resp, 'Unable to download book');
   }
-  const blob = await resp.blob();
-  const url = URL.createObjectURL(blob);
+  const data = (await resp.json()) as { url: string; filename?: string };
   const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = buildBookDownloadFilename(book);
+  anchor.href = data.url;
+  anchor.download = data.filename || buildBookDownloadFilename(book);
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
 }
 
 export async function saveReadingProgress(bookId: number, location: string, percentage: number): Promise<void> {
@@ -347,11 +397,34 @@ export async function deleteAdminUser(id: number): Promise<void> {
   await apiRequest(`/api/admin/users/${id}`, { method: 'DELETE' });
 }
 
+export async function fetchAdminDuplicates(): Promise<{
+  groups: DuplicateGroup[];
+  totalBooksScanned: number;
+  totalExtraCopies: number;
+}> {
+  return apiRequest('/api/admin/duplicates');
+}
+
+export async function deleteDuplicateBatch(bookIds: number[]): Promise<{ ok: boolean; deletedCount: number }> {
+  return apiRequest('/api/admin/duplicates/delete-batch', {
+    method: 'POST',
+    body: JSON.stringify({ bookIds }),
+  });
+}
+
+export async function sendSmtpTestEmail(to: string): Promise<{ ok: boolean; message: string }> {
+  return apiRequest('/api/admin/smtp/test', {
+    method: 'POST',
+    body: JSON.stringify({ to }),
+  });
+}
+
 export async function saveAdminSettings(settings: {
   scanIntervalMinutes?: number;
   adminVpnStrict?: boolean;
   adminVpnCidrs?: string;
   publicCatalogOpen?: boolean;
+  privateServer?: boolean;
 }): Promise<void> {
   await apiRequest('/api/admin/settings', {
     method: 'POST',

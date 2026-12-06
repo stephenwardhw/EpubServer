@@ -72,6 +72,21 @@ export const config = {
     .filter(Boolean),
   trustProxy: process.env.TRUST_PROXY !== 'false',
   publicCatalogOpen: process.env.PUBLIC_CATALOG_OPEN !== 'false',
+  privateServer: process.env.PRIVATE_SERVER === 'true',
+  appUrl:
+    process.env.APP_URL &&
+    process.env.APP_URL.trim().length > 0 &&
+    process.env.APP_URL.trim() !== 'MY_APP_URL'
+      ? process.env.APP_URL.trim().replace(/\/+$/, '')
+      : '',
+  smtp: {
+    host: (process.env.SMTP_HOST || '').trim(),
+    port: Number(process.env.SMTP_PORT || 587) || 587,
+    secure: process.env.SMTP_SECURE === 'true',
+    user: (process.env.SMTP_USER || '').trim(),
+    password: process.env.SMTP_PASSWORD || '',
+    from: (process.env.SMTP_FROM || '').trim() || 'Folio Book Server <noreply@example.com>',
+  },
   sessionSecret:
     process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
       ? process.env.SESSION_SECRET.trim()

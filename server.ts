@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -9,6 +10,7 @@ import {
   createSessionToken,
   createStreamTicket,
   hashPassword,
+  hashVerificationToken,
   requireAdmin,
   requireAuth,
   verifyPassword,
@@ -29,9 +31,11 @@ import {
   SUPPORTED_BOOK_EXTENSIONS,
 } from './src/server/config.ts';
 import { dbAll, dbGet, dbRun, dbStatus, getSetting, initDatabase, setSetting } from './src/server/db.ts';
+import { detectDuplicateBookGroups } from './src/server/duplicates.ts';
 import { streamFileWithRange } from './src/server/httpStream.ts';
 import { downloadFreeBookToCatalogue, sanitizeFilename, searchFreeInternetBooks } from './src/server/internetBooks.ts';
 import { logError, logInfo } from './src/server/logger.ts';
+import { getSmtpPublicStatus, isSmtpConfigured, sendSmtpTestEmail, sendVerificationEmail } from './src/server/mailer.ts';
 import {
   enrichMetadataOnline,
   extractAudioChapters,
@@ -132,6 +136,29 @@ function serializeBook(b: BookRow, progress?: { location: string; percentage: nu
   };
 }
 
+function toSqlDatetime(date: Date): string {
+  return date.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function fromSqlDatetime(val: string | Date | null | undefined): Date | null {
+  if (!val) return null;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
+  const s = String(val).trim();
+  if (!s) return null;
+  const iso = s.includes('T') ? s : `${s.replace(' ', 'T')}Z`;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function getRequestBaseUrl(req: express.Request): string {
+  if (config.appUrl) return config.appUrl;
+  const proto = req.headers['x-forwarded-proto']
+    ? String(req.headers['x-forwarded-proto']).split(',')[0].trim()
+    : req.protocol;
+  const host = req.get('host') || `localhost:${config.port}`;
+  return `${proto}://${host}`;
+}
+
 async function startServer() {
   ensureDirectories();
   await initDatabase();
@@ -141,6 +168,10 @@ async function startServer() {
   const openSetting = await getSetting('public_catalog_open');
   if (openSetting !== null) {
     config.publicCatalogOpen = openSetting === 'true';
+  }
+  const privateServerSetting = await getSetting('private_server');
+  if (privateServerSetting !== null) {
+    config.privateServer = privateServerSetting === 'true';
   }
 
   await startPeriodicScanner();
@@ -165,16 +196,14 @@ async function startServer() {
     const adminRow = await dbGet<{ count: number }>(
       "SELECT COUNT(*) as count FROM users WHERE role = 'admin' AND is_active = 1"
     );
-    const proto = req.headers['x-forwarded-proto']
-      ? String(req.headers['x-forwarded-proto']).split(',')[0].trim()
-      : req.protocol;
-    const host = req.get('host') || `localhost:${config.port}`;
-    const baseUrl = `${proto}://${host}`;
+    const baseUrl = getRequestBaseUrl(req);
     const vpn = await getVpnStatus(req);
 
     res.json({
       buildVersion: config.buildVersion,
       publicCatalogOpen: config.publicCatalogOpen,
+      privateServer: config.privateServer,
+      smtpConfigured: isSmtpConfigured(),
       hasAdmin: Number(adminRow?.count || 0) > 0,
       opdsUrl: `${baseUrl}/opds`,
       openSearchUrl: `${baseUrl}/opds/search.xml`,
@@ -191,6 +220,8 @@ async function startServer() {
     res.json({
       hasAdmin: Number(adminRow?.count || 0) > 0,
       publicCatalogOpen: config.publicCatalogOpen,
+      privateServer: config.privateServer,
+      smtpConfigured: isSmtpConfigured(),
       user: req.user || null,
     });
   });
@@ -252,6 +283,20 @@ async function startServer() {
   });
 
   app.post('/api/auth/register', async (req, res) => {
+    if (config.privateServer) {
+      res.status(403).json({
+        error: 'Public registration is disabled on this private server. Contact an administrator to create your account.',
+      });
+      return;
+    }
+
+    if (!isSmtpConfigured()) {
+      res.status(503).json({
+        error: 'Email verification is required to register, but SMTP is not configured in .env. Contact an administrator.',
+      });
+      return;
+    }
+
     const username = String(req.body?.username || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
@@ -260,7 +305,7 @@ async function startServer() {
       res.status(400).json({ error: 'Username must be 3-32 characters (letters, numbers, _ . -).' });
       return;
     }
-    if (!email.includes('@') || email.length < 5) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length < 5) {
       res.status(400).json({ error: 'Please provide a valid email address.' });
       return;
     }
@@ -269,37 +314,168 @@ async function startServer() {
       return;
     }
 
-    const existing = await dbGet<{ id: number }>('SELECT id FROM users WHERE username = ? OR email = ?', [
-      username,
-      email,
-    ]);
+    const existing = await dbGet<{ id: number; email: string; email_verified: number }>(
+      'SELECT id, email, email_verified FROM users WHERE username = ? OR email = ?',
+      [username, email]
+    );
     if (existing) {
-      res.status(409).json({ error: 'Username or email is already registered.' });
-      return;
+      if (existing.email_verified === 1) {
+        res.status(409).json({ error: 'Username or email is already registered.' });
+        return;
+      }
+      // Replace stale unverified registration with fresh credentials if same email, or conflict if different email claimed that username
+      if (existing.email.toLowerCase() !== email) {
+        res.status(409).json({ error: 'Username is already taken.' });
+        return;
+      }
+      await dbRun('DELETE FROM users WHERE id = ? AND email_verified = 0', [existing.id]);
     }
 
     const hash = hashPassword(password);
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashVerificationToken(rawToken);
+    const expiresAt = toSqlDatetime(new Date(Date.now() + 24 * 60 * 60 * 1000));
+
     const inserted = await dbRun(
-      "INSERT INTO users (username, email, password_hash, role, is_active) VALUES (?, ?, ?, 'reader', 1)",
-      [username, email, hash]
+      `INSERT INTO users (username, email, password_hash, role, is_active, email_verified, verification_token_hash, verification_expires_at)
+       VALUES (?, ?, ?, 'reader', 1, 0, ?, ?)`,
+      [username, email, hash, tokenHash, expiresAt]
     );
 
-    const created = await dbGet<{
-      id: number;
-      username: string;
-      email: string;
-      role: 'reader';
-      is_active: number;
-      created_at: string;
-    }>('SELECT id, username, email, role, is_active, created_at FROM users WHERE id = ?', [inserted.insertId]);
+    const baseUrl = getRequestBaseUrl(req);
+    const verifyUrl = `${baseUrl}/?verifyToken=${encodeURIComponent(rawToken)}`;
 
-    if (!created) {
-      res.status(500).json({ error: 'Registration failed.' });
+    try {
+      await sendVerificationEmail({ to: email, username, verifyUrl });
+    } catch (err) {
+      await dbRun('DELETE FROM users WHERE id = ? AND email_verified = 0', [inserted.insertId]);
+      const msg = err instanceof Error ? err.message : 'Unable to send verification email.';
+      res.status(502).json({
+        error: `Could not send verification email (${msg}). Please verify SMTP settings or contact an administrator.`,
+      });
       return;
     }
 
-    const token = createSessionToken(created);
-    res.status(201).json({ token, user: created });
+    res.status(201).json({
+      requiresVerification: true,
+      email,
+      message: `Verification link sent to ${email}. Click the link in your email to activate your Reader account before signing in.`,
+    });
+  });
+
+  app.post('/api/auth/resend-verification', async (req, res) => {
+    if (config.privateServer) {
+      res.status(403).json({
+        error: 'Public registration is disabled on this private server.',
+      });
+      return;
+    }
+    if (!isSmtpConfigured()) {
+      res.status(503).json({
+        error: 'Outbound email server is not configured in .env.',
+      });
+      return;
+    }
+
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+
+    const user = await dbGet<{ id: number; username: string; email: string; email_verified: number; is_active: number }>(
+      'SELECT id, username, email, email_verified, is_active FROM users WHERE email = ?',
+      [email]
+    );
+
+    if (user && user.is_active === 1 && user.email_verified === 0) {
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = hashVerificationToken(rawToken);
+      const expiresAt = toSqlDatetime(new Date(Date.now() + 24 * 60 * 60 * 1000));
+      await dbRun('UPDATE users SET verification_token_hash = ?, verification_expires_at = ? WHERE id = ?', [
+        tokenHash,
+        expiresAt,
+        user.id,
+      ]);
+      const baseUrl = getRequestBaseUrl(req);
+      const verifyUrl = `${baseUrl}/?verifyToken=${encodeURIComponent(rawToken)}`;
+      await sendVerificationEmail({ to: user.email, username: user.username, verifyUrl });
+    }
+
+    res.json({
+      ok: true,
+      message: 'If an unverified account matches that email address, a fresh verification link has been sent.',
+    });
+  });
+
+  async function processEmailVerification(rawToken: string) {
+    const clean = String(rawToken || '').trim();
+    if (!clean || clean.length < 32) {
+      return { ok: false as const, status: 400, error: 'Invalid verification token.' };
+    }
+    const tokenHash = hashVerificationToken(clean);
+    const user = await dbGet<{
+      id: number;
+      username: string;
+      email: string;
+      role: 'reader' | 'admin';
+      is_active: number;
+      email_verified: number;
+      verification_expires_at: string | Date | null;
+      created_at: string;
+    }>(
+      'SELECT id, username, email, role, is_active, email_verified, verification_expires_at, created_at FROM users WHERE verification_token_hash = ?',
+      [tokenHash]
+    );
+
+    if (!user) {
+      return { ok: false as const, status: 400, error: 'Verification link is invalid or has already been used.' };
+    }
+    const expiresDate = fromSqlDatetime(user.verification_expires_at);
+    if (!expiresDate || Date.now() > expiresDate.getTime()) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: 'Verification link has expired. Request a new verification email from the Sign In dialog.',
+      };
+    }
+
+    await dbRun(
+      "UPDATE users SET email_verified = 1, verification_token_hash = '', verification_expires_at = NULL WHERE id = ?",
+      [user.id]
+    );
+
+    const safeUser = {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      is_active: user.is_active,
+      email_verified: 1,
+      created_at: user.created_at,
+    };
+
+    const token = user.is_active === 1 ? createSessionToken(safeUser) : null;
+    logInfo('auth', `Email verified for user "${user.username}" (${user.email}).`);
+    return { ok: true as const, user: safeUser, token };
+  }
+
+  app.post('/api/auth/verify-email', async (req, res) => {
+    const result = await processEmailVerification(String(req.body?.token || ''));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ verified: true, token: result.token, user: result.user });
+  });
+
+  app.get('/api/auth/verify-email', async (req, res) => {
+    const result = await processEmailVerification(String(req.query.token || ''));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ verified: true, token: result.token, user: result.user });
   });
 
   app.post('/api/auth/login', async (req, res) => {
@@ -318,14 +494,23 @@ async function startServer() {
       password_hash: string;
       role: 'reader' | 'admin';
       is_active: number;
+      email_verified: number;
       created_at: string;
-    }>('SELECT id, username, email, password_hash, role, is_active, created_at FROM users WHERE username = ? OR email = ?', [
-      identifier,
-      identifier.toLowerCase(),
-    ]);
+    }>(
+      'SELECT id, username, email, password_hash, role, is_active, email_verified, created_at FROM users WHERE username = ? OR email = ?',
+      [identifier, identifier.toLowerCase()]
+    );
 
     if (!user || !verifyPassword(password, user.password_hash)) {
       res.status(401).json({ error: 'Invalid credentials.' });
+      return;
+    }
+    if (user.email_verified === 0) {
+      res.status(403).json({
+        error: 'Please verify your email address before signing in. Check your inbox for the verification link.',
+        requiresEmailVerification: true,
+        email: user.email,
+      });
       return;
     }
     if (!user.is_active) {
@@ -339,6 +524,7 @@ async function startServer() {
       email: user.email,
       role: user.role,
       is_active: user.is_active,
+      email_verified: user.email_verified,
       created_at: user.created_at,
     };
 
@@ -414,7 +600,7 @@ async function startServer() {
     }
 
     const genresRows = await dbAll<{ genre: string; count: number }>(
-      'SELECT genre, COUNT(*) as count FROM books GROUP BY genre ORDER BY genre ASC'
+      'SELECT genre, COUNT(*) as count FROM books GROUP BY genre ORDER BY count DESC, genre ASC'
     );
     const authorsRows = await dbAll<{ author: string; count: number }>(
       'SELECT author, COUNT(*) as count FROM books GROUP BY author ORDER BY author ASC'
@@ -488,6 +674,18 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid book ID' });
       return;
     }
+    const isDownload = req.query.download === '1';
+    const book = await dbGet<Pick<BookRow, 'id' | 'author' | 'title' | 'format'>>(
+      'SELECT id, author, title, format FROM books WHERE id = ?',
+      [id]
+    );
+    if (!book) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+    const downloadName = formatBookDownloadFilename(book.author, book.title, book.format);
+    const encodedName = encodeURIComponent(downloadName);
+
     if (!req.user) {
       const vpn = await getVpnStatus(req);
       if (!vpn.matchesVpnCidr) {
@@ -497,12 +695,20 @@ async function startServer() {
         });
         return;
       }
-      res.json({ url: `/api/books/${id}/content` });
+      res.json({
+        url: `/api/books/${id}/content/${encodedName}${isDownload ? '?download=1' : ''}`,
+        filename: downloadName,
+      });
       return;
     }
 
     const ticket = createStreamTicket(req.user.id, id);
-    res.json({ url: `/api/books/${id}/content?ticket=${encodeURIComponent(ticket)}` });
+    const params = new URLSearchParams({ ticket });
+    if (isDownload) params.set('download', '1');
+    res.json({
+      url: `/api/books/${id}/content/${encodedName}?${params.toString()}`,
+      filename: downloadName,
+    });
   });
 
   app.get('/api/books/:id/chapters', requireCatalogAccess, async (req, res) => {
@@ -535,7 +741,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/books/:id/content', async (req, res) => {
+  app.get('/api/books/:id/content/:filename?', async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       res.status(400).json({ error: 'Invalid book ID' });
@@ -623,6 +829,9 @@ async function startServer() {
     const intervalSetting = await getSetting('scan_interval_minutes');
     const scanIntervalMinutes = Number(intervalSetting || config.scanIntervalMinutes);
 
+    const allBooksForDup = await dbAll<BookRow>('SELECT * FROM books ORDER BY id ASC');
+    const duplicateGroups = detectDuplicateBookGroups(allBooksForDup, (row) => serializeBook(row));
+
     const inboxPendingCount = fs.existsSync(config.watchDir)
       ? collectBookFiles(config.watchDir, config.watchDir).length
       : 0;
@@ -636,6 +845,7 @@ async function startServer() {
         audioCount: Number(audioRow?.count || 0),
         userCount: Number(usersRow?.count || 0),
         inboxPendingCount,
+        duplicateGroupsCount: duplicateGroups.length,
       },
       database: dbStatus,
       storage: {
@@ -646,9 +856,67 @@ async function startServer() {
       },
       vpn,
       publicCatalogOpen: config.publicCatalogOpen,
+      privateServer: config.privateServer,
+      smtp: getSmtpPublicStatus(),
       watcherStatus: getWatcherStatus(),
       scanLogs,
     });
+  });
+
+  adminRouter.get('/duplicates', async (_req, res) => {
+    const allBooks = await dbAll<BookRow>('SELECT * FROM books ORDER BY id ASC');
+    const groups = detectDuplicateBookGroups(allBooks, (row) => serializeBook(row));
+    const totalExtraCopies = groups.reduce((acc, g) => acc + Math.max(0, g.books.length - 1), 0);
+    res.json({
+      groups,
+      totalBooksScanned: allBooks.length,
+      totalExtraCopies,
+    });
+  });
+
+  adminRouter.post('/duplicates/delete-batch', async (req, res) => {
+    const rawIds: unknown[] = Array.isArray(req.body?.bookIds) ? req.body.bookIds : [];
+    const ids = Array.from(
+      new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))
+    );
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Provide at least one valid book ID to delete.' });
+      return;
+    }
+
+    let deletedCount = 0;
+    for (const id of ids) {
+      const existing = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+      if (!existing) continue;
+      if (fs.existsSync(existing.file_path) && isPathInside(config.libraryDir, existing.file_path)) {
+        fs.unlinkSync(existing.file_path);
+        pruneEmptySubdirs(path.dirname(existing.file_path), config.libraryDir);
+      }
+      await dbRun('DELETE FROM books WHERE id = ?', [id]);
+      deletedCount++;
+    }
+    logInfo('duplicates', `Deleted ${deletedCount} duplicate volume(s) from catalogue.`);
+    res.json({ ok: true, deletedCount });
+  });
+
+  adminRouter.post('/smtp/test', async (req, res) => {
+    const to = String(req.body?.to || req.user?.email || '').trim();
+    if (!to || !to.includes('@')) {
+      res.status(400).json({ error: 'Provide a valid recipient email address.' });
+      return;
+    }
+    if (!isSmtpConfigured()) {
+      res.status(400).json({ error: 'SMTP is not configured in .env (SMTP_HOST is empty).' });
+      return;
+    }
+    try {
+      await sendSmtpTestEmail(to);
+      res.json({ ok: true, message: `Test email sent to ${to}.` });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? `SMTP test failed: ${err.message}` : 'SMTP test failed.',
+      });
+    }
   });
 
   adminRouter.get('/books', async (_req, res) => {
@@ -1062,8 +1330,9 @@ async function startServer() {
       email: string;
       role: 'reader' | 'admin';
       is_active: number;
+      email_verified: number;
       created_at: string;
-    }>('SELECT id, username, email, role, is_active, created_at FROM users ORDER BY id ASC');
+    }>('SELECT id, username, email, role, is_active, email_verified, created_at FROM users ORDER BY id ASC');
     res.json({ users });
   });
 
@@ -1097,11 +1366,11 @@ async function startServer() {
 
     const hash = hashPassword(password);
     const inserted = await dbRun(
-      'INSERT INTO users (username, email, password_hash, role, is_active) VALUES (?, ?, ?, ?, 1)',
+      'INSERT INTO users (username, email, password_hash, role, is_active, email_verified) VALUES (?, ?, ?, ?, 1, 1)',
       [username, email, hash, role]
     );
     const created = await dbGet(
-      'SELECT id, username, email, role, is_active, created_at FROM users WHERE id = ?',
+      'SELECT id, username, email, role, is_active, email_verified, created_at FROM users WHERE id = ?',
       [inserted.insertId]
     );
     res.status(201).json({ user: created });
@@ -1132,7 +1401,7 @@ async function startServer() {
 
     await dbRun('UPDATE users SET role = ?, is_active = ? WHERE id = ?', [nextRole, nextActive, id]);
     const updated = await dbGet(
-      'SELECT id, username, email, role, is_active, created_at FROM users WHERE id = ?',
+      'SELECT id, username, email, role, is_active, email_verified, created_at FROM users WHERE id = ?',
       [id]
     );
     res.json({ user: updated });
@@ -1175,6 +1444,10 @@ async function startServer() {
       config.publicCatalogOpen = req.body.publicCatalogOpen;
       await setSetting('public_catalog_open', req.body.publicCatalogOpen ? 'true' : 'false');
     }
+    if (typeof req.body?.privateServer === 'boolean') {
+      config.privateServer = req.body.privateServer;
+      await setSetting('private_server', req.body.privateServer ? 'true' : 'false');
+    }
 
     const vpn = await getVpnStatus(req);
     const interval = Number((await getSetting('scan_interval_minutes')) || config.scanIntervalMinutes);
@@ -1183,6 +1456,7 @@ async function startServer() {
       vpn,
       scanIntervalMinutes: interval,
       publicCatalogOpen: config.publicCatalogOpen,
+      privateServer: config.privateServer,
     });
   });
 

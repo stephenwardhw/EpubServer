@@ -4,6 +4,7 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  CopyCheck,
   Database,
   Download,
   FolderSync,
@@ -11,11 +12,13 @@ import {
   HardDrive,
   ListOrdered,
   Lock,
+  Mail,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   Search,
+  Send,
   Shield,
   Sparkles,
   Square,
@@ -29,11 +32,13 @@ import {
   createAdminUser,
   deleteAdminBook,
   deleteAdminUser,
+  deleteDuplicateBatch,
   downloadInternetBook,
   dropSampleIntoInbox,
   enrichAdminBook,
   enrichCatalogueSeries,
   fetchAdminBooks,
+  fetchAdminDuplicates,
   fetchAdminOverview,
   fetchAdminUsers,
   fetchWatcherStatus,
@@ -41,13 +46,23 @@ import {
   runInboxScan,
   saveAdminSettings,
   searchInternetBooks,
+  sendSmtpTestEmail,
   startWatcher,
   stopWatcher,
   updateAdminBook,
   updateAdminUser,
   uploadBookFile,
 } from '../api';
-import type { AdminOverview, Book, InternetBookResult, User, UserRole, WatcherStatus } from '../types';
+import type {
+  AdminOverview,
+  Book,
+  DuplicateGroup,
+  InternetBookResult,
+  User,
+  UserRole,
+  WatcherStatus,
+} from '../types';
+import { BookCover } from './BookCover';
 
 interface AdminConsoleProps {
   user: User | null;
@@ -58,7 +73,15 @@ interface AdminConsoleProps {
   onCatalogChanged: () => void;
 }
 
-type AdminSection = 'overview' | 'catalogue' | 'series' | 'internet' | 'scanner' | 'users' | 'security';
+type AdminSection =
+  | 'overview'
+  | 'catalogue'
+  | 'series'
+  | 'duplicates'
+  | 'internet'
+  | 'scanner'
+  | 'users'
+  | 'security';
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
@@ -144,13 +167,48 @@ export function AdminConsole({
     role: 'reader' as UserRole,
   });
 
+  // Duplicate detector state
+  const [dupGroups, setDupGroups] = useState<DuplicateGroup[]>([]);
+  const [dupTotalScanned, setDupTotalScanned] = useState(0);
+  const [dupTotalExtra, setDupTotalExtra] = useState(0);
+  const [dupLoading, setDupLoading] = useState(false);
+  const [dupSelectedKeep, setDupSelectedKeep] = useState<Record<string, number>>({});
+  const [dupDeletingKey, setDupDeletingKey] = useState<string | null>(null);
+
   // Security & settings form
   const [settingsForm, setSettingsForm] = useState({
     scanIntervalMinutes: 5,
     adminVpnStrict: false,
     adminVpnCidrs: '',
     publicCatalogOpen: true,
+    privateServer: false,
   });
+  const [smtpTestTo, setSmtpTestTo] = useState('');
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+
+  const loadDuplicates = useCallback(async () => {
+    if (!user || user.role !== 'admin') return;
+    setDupLoading(true);
+    try {
+      const res = await fetchAdminDuplicates();
+      setDupGroups(res.groups);
+      setDupTotalScanned(res.totalBooksScanned);
+      setDupTotalExtra(res.totalExtraCopies);
+      setDupSelectedKeep((prev) => {
+        const next: Record<string, number> = {};
+        for (const group of res.groups) {
+          const prevId = prev[group.groupKey];
+          const stillInGroup = prevId && group.books.some((b) => b.id === prevId);
+          next[group.groupKey] = stillInGroup ? prevId : group.suggestedKeepId;
+        }
+        return next;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to scan catalogue for duplicates.');
+    } finally {
+      setDupLoading(false);
+    }
+  }, [user]);
 
   const loadAdminData = useCallback(async () => {
     if (!user || user.role !== 'admin') return;
@@ -168,7 +226,9 @@ export function AdminConsole({
         adminVpnStrict: ov.vpn.strictMode,
         adminVpnCidrs: ov.vpn.allowedCidrs.join(', '),
         publicCatalogOpen: ov.publicCatalogOpen,
+        privateServer: Boolean(ov.privateServer),
       });
+      setSmtpTestTo((prev) => prev || user.email || '');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load admin console.');
     } finally {
@@ -179,6 +239,12 @@ export function AdminConsole({
   useEffect(() => {
     loadAdminData();
   }, [loadAdminData]);
+
+  useEffect(() => {
+    if (section === 'duplicates' && user?.role === 'admin') {
+      void loadDuplicates();
+    }
+  }, [section, user?.role, loadDuplicates]);
 
   // Live poll worker thread status while Watch Folder tab is open or a scan pass is running
   useEffect(() => {
@@ -554,8 +620,54 @@ export function AdminConsole({
       await saveAdminSettings(settingsForm);
       showNotice('Saved server, scanner, and VPN security settings.');
       await loadAdminData();
+      onCatalogChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
+    }
+  };
+
+  const handleSendTestEmail = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!smtpTestTo.trim()) return;
+    setSendingTestEmail(true);
+    setError('');
+    try {
+      const res = await sendSmtpTestEmail(smtpTestTo.trim());
+      showNotice(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send test email');
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
+
+  const handleDeleteDuplicateExtras = async (group: DuplicateGroup) => {
+    const keepId = dupSelectedKeep[group.groupKey] || group.suggestedKeepId;
+    const toDelete = group.books.filter((b) => b.id !== keepId).map((b) => b.id);
+    if (toDelete.length === 0) return;
+    setDupDeletingKey(group.groupKey);
+    setError('');
+    try {
+      const res = await deleteDuplicateBatch(toDelete);
+      showNotice(`Deleted ${res.deletedCount} extra duplicate copy(ies).`);
+      await Promise.all([loadAdminData(), loadDuplicates()]);
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove duplicates');
+    } finally {
+      setDupDeletingKey(null);
+    }
+  };
+
+  const handleDeleteSingleDuplicate = async (book: Book) => {
+    setError('');
+    try {
+      await deleteAdminBook(book.id);
+      showNotice(`Deleted "${book.title}".`);
+      await Promise.all([loadAdminData(), loadDuplicates()]);
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete book');
     }
   };
 
@@ -563,6 +675,7 @@ export function AdminConsole({
     { id: 'overview', label: 'Overview', icon: HardDrive },
     { id: 'catalogue', label: 'Catalogue', icon: BookOpen },
     { id: 'series', label: 'Series & Order', icon: ListOrdered },
+    { id: 'duplicates', label: 'Duplicates', icon: CopyCheck },
     { id: 'internet', label: 'Acquire Free Books', icon: Globe },
     { id: 'scanner', label: 'Watch Folder', icon: FolderSync },
     { id: 'users', label: 'Users & Roles', icon: Users },
@@ -707,9 +820,17 @@ export function AdminConsole({
                 <p className="text-xs text-stone-400 mt-1">Readers &amp; Admins</p>
               </div>
               <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5">
-                <p className="text-xs text-stone-500">Build Release</p>
-                <p className="text-2xl font-semibold font-mono tabular-nums mt-1">{overview.buildVersion}</p>
-                <p className="text-xs text-stone-400 mt-1">PM2 ecosystem ready</p>
+                <p className="text-xs text-stone-500">Duplicate Groups</p>
+                <p className="text-2xl font-semibold font-mono tabular-nums mt-1">
+                  {overview.stats.duplicateGroupsCount}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSection('duplicates')}
+                  className="text-xs text-[#9A3412] dark:text-[#FDBA74] hover:underline mt-1 cursor-pointer"
+                >
+                  {overview.stats.duplicateGroupsCount > 0 ? 'Review duplicates →' : 'No duplicates detected'}
+                </button>
               </div>
             </div>
 
@@ -1088,6 +1209,163 @@ export function AdminConsole({
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* SECTION: DUPLICATE DETECTOR */}
+        {section === 'duplicates' && (
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-sm font-semibold">Duplicate Book Detector</h2>
+                <p className="text-xs text-stone-500 mt-1">
+                  Scans <span className="font-mono tabular-nums">{dupTotalScanned}</span> catalogued volumes by
+                  matching ISBN, normalized title &amp; author, and file size. Select which copy to keep and delete extras
+                  from disk and database.
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-mono tabular-nums text-stone-500">
+                  {dupGroups.length} {dupGroups.length === 1 ? 'group' : 'groups'} · {dupTotalExtra} extra{' '}
+                  {dupTotalExtra === 1 ? 'copy' : 'copies'}
+                </span>
+                <button
+                  type="button"
+                  disabled={dupLoading}
+                  onClick={() => loadDuplicates()}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${dupLoading ? 'animate-spin' : ''}`} />
+                  Re-scan Duplicates
+                </button>
+              </div>
+            </div>
+
+            {dupLoading && dupGroups.length === 0 ? (
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-10 text-center text-xs text-stone-500">
+                Scanning library catalogue for duplicate volumes...
+              </div>
+            ) : dupGroups.length === 0 ? (
+              <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-10 text-center space-y-2">
+                <p className="font-serif text-lg">No duplicate books detected</p>
+                <p className="text-xs text-stone-500">
+                  Every volume in your catalogue appears unique across ISBN, normalized title/author, and file size.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {dupGroups.map((group) => {
+                  const keepId = dupSelectedKeep[group.groupKey] || group.suggestedKeepId;
+                  const extrasCount = group.books.filter((b) => b.id !== keepId).length;
+                  return (
+                    <div
+                      key={group.groupKey}
+                      className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden"
+                    >
+                      <div className="px-5 py-3.5 border-b border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-stone-900/40 flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <h3 className="text-sm font-medium text-[#1C1917] dark:text-[#F5F2EB]">
+                            {group.books[0]?.title || 'Duplicate Group'}
+                          </h3>
+                          <p className="text-xs text-stone-500">
+                            {group.reason} ·{' '}
+                            <span className="font-mono tabular-nums">{group.books.length} copies</span>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={dupDeletingKey === group.groupKey || extrasCount === 0}
+                          onClick={() => handleDeleteDuplicateExtras(group)}
+                          className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {dupDeletingKey === group.groupKey
+                            ? 'Deleting Extras...'
+                            : `Delete ${extrasCount} Extra ${extrasCount === 1 ? 'Copy' : 'Copies'}`}
+                        </button>
+                      </div>
+
+                      <div className="divide-y divide-stone-200 dark:divide-stone-800">
+                        {group.books.map((book) => {
+                          const isKeep = keepId === book.id;
+                          return (
+                            <div
+                              key={book.id}
+                              className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                                isKeep ? 'bg-emerald-50/40 dark:bg-emerald-950/10' : ''
+                              }`}
+                            >
+                              <div className="flex items-center gap-3.5 min-w-0">
+                                <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+                                  <input
+                                    type="radio"
+                                    name={`keep-${group.groupKey}`}
+                                    checked={isKeep}
+                                    onChange={() =>
+                                      setDupSelectedKeep((prev) => ({
+                                        ...prev,
+                                        [group.groupKey]: book.id,
+                                      }))
+                                    }
+                                    className="text-[#9A3412] focus:ring-[#9A3412]"
+                                  />
+                                  <span className="text-xs font-medium text-stone-700 dark:text-stone-200">
+                                    Keep
+                                  </span>
+                                </label>
+
+                                <div className="w-10 shrink-0">
+                                  <BookCover
+                                    title={book.title}
+                                    author={book.author}
+                                    format={book.format}
+                                    coverPath={book.coverPath}
+                                    className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-800"
+                                  />
+                                </div>
+
+                                <div className="min-w-0 space-y-0.5">
+                                  <p className="text-sm font-medium text-stone-900 dark:text-stone-100 truncate">
+                                    {book.title}
+                                    {book.id === group.suggestedKeepId && (
+                                      <span className="ml-2 text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                                        (Suggested keep)
+                                      </span>
+                                    )}
+                                  </p>
+                                  <p className="text-xs text-stone-500 truncate">
+                                    {book.author} · <span className="font-mono uppercase">{book.format}</span> ·{' '}
+                                    <span className="font-mono tabular-nums">{formatBytes(book.fileSize)}</span>
+                                    {book.isbn ? ` · ISBN ${book.isbn}` : ''}
+                                    {book.metadataEnriched ? ' · Enriched' : ''}
+                                    {book.coverPath ? ' · Cover' : ''}
+                                  </p>
+                                  <p className="text-[11px] font-mono text-stone-400 truncate">
+                                    ID #{book.id} · {book.filename}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0 pl-16 sm:pl-0">
+                                <button
+                                  type="button"
+                                  disabled={dupDeletingKey === group.groupKey}
+                                  onClick={() => handleDeleteSingleDuplicate(book)}
+                                  className="px-2.5 py-1 text-xs rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1483,7 +1761,19 @@ export function AdminConsole({
                           <option value="admin">Administrator</option>
                         </select>
                       </td>
-                      <td className="py-3 px-4">{u.is_active ? 'Active' : 'Disabled'}</td>
+                      <td className="py-3 px-4 space-x-2">
+                        <span>{u.is_active ? 'Active' : 'Disabled'}</span>
+                        <span className="text-stone-400">·</span>
+                        <span
+                          className={
+                            u.email_verified === 0
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }
+                        >
+                          {u.email_verified === 0 ? 'Pending Email' : 'Verified'}
+                        </span>
+                      </td>
                       <td className="py-3 px-4 text-right space-x-2">
                         <button
                           type="button"
@@ -1621,6 +1911,19 @@ export function AdminConsole({
                   />
                   <span>Allow guests to browse the public catalogue before signing in as a Reader</span>
                 </label>
+
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.privateServer}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, privateServer: e.target.checked })}
+                    className="rounded border-stone-300 text-[#9A3412] focus:ring-[#9A3412]"
+                  />
+                  <span>
+                    Private Server Mode — disable public registration on the login page (new users are created in this
+                    Admin Console only)
+                  </span>
+                </label>
               </div>
 
               <button
@@ -1630,6 +1933,73 @@ export function AdminConsole({
                 Save Security &amp; Server Settings
               </button>
             </form>
+
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-[#9A3412]" />
+                  <h2 className="text-sm font-semibold">Outbound Verification Email (SMTP in .env)</h2>
+                </div>
+                <span
+                  className={`text-xs font-mono uppercase ${
+                    overview.smtp.configured
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {overview.smtp.configured ? 'Configured' : 'Not Configured'}
+                </span>
+              </div>
+
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <dt className="text-stone-400">SMTP Server</dt>
+                  <dd className="font-mono">
+                    {overview.smtp.host ? `${overview.smtp.host}:${overview.smtp.port}` : 'Not set (SMTP_HOST)'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-stone-400">Transport Security</dt>
+                  <dd className="font-mono">{overview.smtp.secure ? 'TLS / SMTPS (465)' : 'STARTTLS / Plain'}</dd>
+                </div>
+                <div>
+                  <dt className="text-stone-400">SMTP User</dt>
+                  <dd className="font-mono">{overview.smtp.user || '—'}</dd>
+                </div>
+                <div>
+                  <dt className="text-stone-400">From Address</dt>
+                  <dd className="font-mono">{overview.smtp.from || '—'}</dd>
+                </div>
+              </dl>
+
+              {!overview.smtp.configured ? (
+                <p className="text-xs text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-900 rounded-lg p-3 leading-relaxed">
+                  Set <code className="font-mono">SMTP_HOST</code>, <code className="font-mono">SMTP_PORT</code>,{' '}
+                  <code className="font-mono">SMTP_USER</code>, <code className="font-mono">SMTP_PASSWORD</code>, and{' '}
+                  <code className="font-mono">SMTP_FROM</code> in <code className="font-mono">.env</code> to send
+                  registration verification emails.
+                </p>
+              ) : (
+                <form onSubmit={handleSendTestEmail} className="flex flex-col sm:flex-row gap-2.5 pt-2">
+                  <input
+                    type="email"
+                    required
+                    value={smtpTestTo}
+                    onChange={(e) => setSmtpTestTo(e.target.value)}
+                    placeholder="Recipient email for SMTP test"
+                    className="flex-1 px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingTestEmail}
+                    className="px-4 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {sendingTestEmail ? 'Sending Test...' : 'Send Test Email'}
+                  </button>
+                </form>
+              )}
+            </div>
           </div>
         )}
       </main>

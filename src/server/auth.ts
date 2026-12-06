@@ -11,7 +11,12 @@ export interface AuthUser {
   email: string;
   role: UserRole;
   is_active: number;
+  email_verified?: number;
   created_at: string;
+}
+
+export function hashVerificationToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
 
 interface TokenPayload {
@@ -151,10 +156,10 @@ async function resolveUserFromBasicAuth(authHeader: string): Promise<AuthUser | 
     if (!identifier || !password) return null;
 
     const row = await dbGet<AuthUser & { password_hash: string }>(
-      'SELECT id, username, email, password_hash, role, is_active, created_at FROM users WHERE (username = ? OR email = ?) AND is_active = 1',
-      [identifier, identifier]
+      'SELECT id, username, email, password_hash, role, is_active, email_verified, created_at FROM users WHERE (username = ? OR email = ?) AND is_active = 1',
+      [identifier, identifier.toLowerCase()]
     );
-    if (!row || !verifyPassword(password, row.password_hash)) {
+    if (!row || row.email_verified === 0 || !verifyPassword(password, row.password_hash)) {
       return null;
     }
     return {
@@ -163,6 +168,7 @@ async function resolveUserFromBasicAuth(authHeader: string): Promise<AuthUser | 
       email: row.email,
       role: row.role,
       is_active: row.is_active,
+      email_verified: row.email_verified,
       created_at: row.created_at,
     };
   } catch {
@@ -182,7 +188,7 @@ export async function attachUserIfPresent(req: Request, _res: Response, next: Ne
     const payload = verifySessionToken(token);
     if (payload) {
       const user = await dbGet<AuthUser>(
-        'SELECT id, username, email, role, is_active, created_at FROM users WHERE id = ? AND is_active = 1',
+        'SELECT id, username, email, role, is_active, email_verified, created_at FROM users WHERE id = ? AND is_active = 1',
         [payload.sub]
       );
       if (user) {
