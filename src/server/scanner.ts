@@ -3,7 +3,7 @@ import fs from 'fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import path from 'path';
-import { config, isPathInside } from './config.ts';
+import { type BookFormat, config, isPathInside, SUPPORTED_BOOK_EXTENSIONS } from './config.ts';
 import { dbAll, dbGet, dbRun, getSetting } from './db.ts';
 import { logError, logInfo, logWarn } from './logger.ts';
 
@@ -58,14 +58,16 @@ type WorkerMessage =
       book: {
         title: string;
         author: string;
+        narrator: string;
         genre: string;
         series: string;
         seriesIndex: number | null;
+        durationSeconds: number;
         description: string;
         language: string;
         isbn: string;
         publishedYear: string;
-        format: 'epub' | 'pdf';
+        format: BookFormat;
         filename: string;
         filePath: string;
         fileSize: number;
@@ -136,7 +138,7 @@ export function collectBookFiles(dir: string, baseRoot: string): string[] {
     } else if (entry.isFile()) {
       if (entry.name.startsWith('.tmp-')) continue;
       const ext = path.extname(entry.name).toLowerCase();
-      if (ext === '.epub' || ext === '.pdf') {
+      if ((SUPPORTED_BOOK_EXTENSIONS as readonly string[]).includes(ext)) {
         results.push(full);
       }
     }
@@ -213,15 +215,17 @@ function ensureWorkerSpawned(): Worker {
         if (!existing) {
           await dbRun(
             `INSERT INTO books (
-              title, author, genre, series, series_index, description, language, isbn, published_year,
+              title, author, narrator, genre, series, series_index, duration_seconds, description, language, isbn, published_year,
               format, filename, file_path, file_size, cover_path, source, metadata_enriched
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               b.title,
               b.author,
+              b.narrator || '',
               b.genre,
               b.series || '',
               b.seriesIndex ?? null,
+              b.durationSeconds || 0,
               b.description,
               b.language,
               b.isbn,

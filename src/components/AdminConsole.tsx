@@ -66,6 +66,16 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatDuration(seconds: number): string {
+  if (!seconds || seconds <= 0) return '';
+  const totalMins = Math.floor(seconds / 60);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  if (mins > 0) return `${mins}m`;
+  return `${Math.round(seconds)}s`;
+}
+
 function formatWatcherTime(iso: string | null): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -94,6 +104,7 @@ export function AdminConsole({
   const [editForm, setEditForm] = useState({
     title: '',
     author: '',
+    narrator: '',
     genre: '',
     series: '',
     seriesIndex: '',
@@ -114,6 +125,7 @@ export function AdminConsole({
 
   // Internet search
   const [netQuery, setNetQuery] = useState('');
+  const [netMediaType, setNetMediaType] = useState<'all' | 'ebook' | 'audio'>('all');
   const [netResults, setNetResults] = useState<InternetBookResult[]>([]);
   const [netSearching, setNetSearching] = useState(false);
   const [downloadingExtId, setDownloadingExtId] = useState<string | null>(null);
@@ -310,6 +322,7 @@ export function AdminConsole({
       await updateAdminBook(editingBook.id, {
         title: editForm.title,
         author: editForm.author,
+        narrator: editForm.narrator.trim(),
         genre: editForm.genre,
         series: editForm.series.trim(),
         seriesIndex: parsedOrder,
@@ -445,7 +458,7 @@ export function AdminConsole({
     setNetSearching(true);
     setError('');
     try {
-      const res = await searchInternetBooks(netQuery);
+      const res = await searchInternetBooks(netQuery, netMediaType);
       setNetResults(res.results);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Internet search failed');
@@ -671,7 +684,7 @@ export function AdminConsole({
                 <p className="text-xs text-stone-500">Total Volumes</p>
                 <p className="text-2xl font-semibold font-mono tabular-nums mt-1">{overview.stats.totalBooks}</p>
                 <p className="text-xs text-stone-400 font-mono tabular-nums mt-1">
-                  {overview.stats.epubCount} EPUB · {overview.stats.pdfCount} PDF
+                  {overview.stats.epubCount} EPUB · {overview.stats.pdfCount} PDF · {overview.stats.audioCount} Audio
                 </p>
               </div>
               <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5">
@@ -755,9 +768,10 @@ export function AdminConsole({
           <div className="space-y-6">
             <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h2 className="text-sm font-semibold">Upload EPUB or PDF Directly</h2>
+                <h2 className="text-sm font-semibold">Upload E-Books or Audiobooks Directly</h2>
                 <p className="text-xs text-stone-500">
-                  Files are stored in the local catalogue tree and automatically enriched online when possible.
+                  Accepts EPUB, PDF, M4B, M4A, MP3, OGG, Opus, FLAC, AAC, and WAV. Metadata, covers, and chapters are
+                  extracted automatically.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
@@ -772,10 +786,10 @@ export function AdminConsole({
                 </button>
                 <label className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center gap-2 cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  {uploading ? 'Uploading...' : 'Select EPUB / PDF'}
+                  {uploading ? 'Uploading...' : 'Select Book / Audio'}
                   <input
                     type="file"
-                    accept=".epub,.pdf"
+                    accept=".epub,.pdf,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav"
                     className="hidden"
                     disabled={uploading}
                     onChange={(e) => {
@@ -822,7 +836,14 @@ export function AdminConsole({
                           )}
                         </td>
                         <td className="py-3 px-4 text-stone-600 dark:text-stone-300">{book.genre}</td>
-                        <td className="py-3 px-4 font-mono uppercase">{book.format}</td>
+                        <td className="py-3 px-4 font-mono uppercase">
+                          <span>{book.format}</span>
+                          {book.durationSeconds > 0 && (
+                            <span className="ml-1.5 normal-case text-stone-400 tabular-nums">
+                              ({formatDuration(book.durationSeconds)})
+                            </span>
+                          )}
+                        </td>
                         <td className="py-3 px-4 font-mono tabular-nums text-right">
                           {formatBytes(book.fileSize)}
                         </td>
@@ -844,6 +865,7 @@ export function AdminConsole({
                               setEditForm({
                                 title: book.title,
                                 author: book.author,
+                                narrator: book.narrator || '',
                                 genre: book.genre,
                                 series: book.series || '',
                                 seriesIndex: book.seriesIndex !== null ? String(book.seriesIndex) : '',
@@ -1037,6 +1059,7 @@ export function AdminConsole({
                                 setEditForm({
                                   title: book.title,
                                   author: book.author,
+                                  narrator: book.narrator || '',
                                   genre: book.genre,
                                   series: book.series || '',
                                   seriesIndex: book.seriesIndex !== null ? String(book.seriesIndex) : '',
@@ -1075,10 +1098,11 @@ export function AdminConsole({
           <div className="space-y-6">
             <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
               <div>
-                <h2 className="text-sm font-semibold">Search Free Public-Domain EPUB Repositories</h2>
+                <h2 className="text-sm font-semibold">Search Free Public-Domain Books &amp; Audiobooks</h2>
                 <p className="text-xs text-stone-500 mt-1">
-                  Locates freely available EPUBs by title across Project Gutenberg (Gutendex) and Open Library /
-                  Internet Archive, downloads them into your local catalogue, and extracts author and genre metadata.
+                  Locates freely available EPUBs across Project Gutenberg &amp; Open Library and public-domain
+                  audiobooks from LibriVox (M4B/MP3), downloads them into your local catalogue, and extracts tags and
+                  cover art.
                 </p>
               </div>
               <form onSubmit={handleInternetSearch} className="flex flex-col sm:flex-row gap-3">
@@ -1092,6 +1116,16 @@ export function AdminConsole({
                     className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
                   />
                 </div>
+                <select
+                  value={netMediaType}
+                  onChange={(e) => setNetMediaType(e.target.value as 'all' | 'ebook' | 'audio')}
+                  aria-label="Filter internet search by media type"
+                  className="px-3.5 py-2.5 text-sm rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 cursor-pointer"
+                >
+                  <option value="all">All Formats</option>
+                  <option value="ebook">E-Books (EPUB)</option>
+                  <option value="audio">Audiobooks (LibriVox)</option>
+                </select>
                 <button
                   type="submit"
                   disabled={netSearching}
@@ -1142,8 +1176,9 @@ export function AdminConsole({
                   <p className="text-xs text-stone-500 mt-1">
                     Recursively monitors <code className="font-mono">{overview.storage.watchDir}</code> every{' '}
                     <span className="font-mono tabular-nums">{overview.storage.scanIntervalMinutes}</span> minute(s),
-                    moves EPUB/PDF files into <code className="font-mono">{overview.storage.libraryDir}</code> by
-                    genre and author, and runs on a dedicated worker thread so large imports never block or time out.
+                    moves EPUB, PDF, and audiobook files (M4B, MP3, OGG, Opus, FLAC) into{' '}
+                    <code className="font-mono">{overview.storage.libraryDir}</code> by genre and author on a dedicated
+                    worker thread.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1183,7 +1218,7 @@ export function AdminConsole({
                     Upload to Inbox
                     <input
                       type="file"
-                      accept=".epub,.pdf"
+                      accept=".epub,.pdf,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
@@ -1263,7 +1298,7 @@ export function AdminConsole({
                         : watcherStatus.scanning
                           ? 'Preparing scan pass...'
                           : watcherStatus.running
-                            ? 'Idle — watching inbox for new EPUB/PDF files'
+                            ? 'Idle — watching inbox for new EPUB, PDF & audiobook files'
                             : 'Watcher paused — press Start Watcher to resume scheduled scans'}
                     </span>
                     <span className="font-mono tabular-nums text-stone-500">
@@ -1630,13 +1665,23 @@ export function AdminConsole({
                   className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-medium mb-1">Author</label>
                   <input
                     type="text"
                     value={editForm.author}
                     onChange={(e) => setEditForm({ ...editForm, author: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Narrator (Audio)</label>
+                  <input
+                    type="text"
+                    placeholder="Optional"
+                    value={editForm.narrator}
+                    onChange={(e) => setEditForm({ ...editForm, narrator: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
                   />
                 </div>

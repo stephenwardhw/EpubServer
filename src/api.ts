@@ -1,4 +1,16 @@
-import type { AdminOverview, Book, FacetItem, InternetBookResult, ScanLog, ServerMeta, User, UserRole, WatcherStatus } from './types';
+import {
+  AUDIOBOOK_FORMATS,
+  type AdminOverview,
+  type AudioChapter,
+  type Book,
+  type FacetItem,
+  type InternetBookResult,
+  type ScanLog,
+  type ServerMeta,
+  type User,
+  type UserRole,
+  type WatcherStatus,
+} from './types';
 
 // Session token held strictly in JS memory (never written to localStorage/sessionStorage)
 let authToken: string | null = null;
@@ -131,6 +143,17 @@ export async function fetchBookBinary(bookId: number): Promise<ArrayBuffer> {
   return resp.arrayBuffer();
 }
 
+export async function fetchAudioStreamUrl(bookId: number): Promise<string> {
+  const res = await apiRequest<{ url: string }>(`/api/books/${bookId}/stream-ticket`);
+  return res.url;
+}
+
+export async function fetchAudioChapters(
+  bookId: number
+): Promise<{ durationSeconds: number; chapters: AudioChapter[] }> {
+  return apiRequest(`/api/books/${bookId}/chapters`);
+}
+
 export function buildBookDownloadFilename(book: Pick<Book, 'author' | 'title' | 'format'>): string {
   const cleanSegment = (val: string | undefined, fallback: string, maxLen: number) => {
     const cleaned = String(val || '')
@@ -144,7 +167,9 @@ export function buildBookDownloadFilename(book: Pick<Book, 'author' | 'title' | 
   };
   const safeAuthor = cleanSegment(book.author, 'Unknown Author', 72);
   const safeTitle = cleanSegment(book.title, 'Untitled Book', 110);
-  const ext = book.format === 'pdf' ? 'pdf' : 'epub';
+  const lower = String(book.format || 'epub').toLowerCase();
+  const allowed = new Set<string>(['epub', 'pdf', ...AUDIOBOOK_FORMATS]);
+  const ext = allowed.has(lower) ? lower : 'epub';
   return `${safeAuthor} - ${safeTitle}.${ext}`;
 }
 
@@ -188,7 +213,10 @@ export async function fetchAdminBooks(): Promise<{ books: Book[] }> {
 export async function updateAdminBook(
   id: number,
   data: Partial<
-    Pick<Book, 'title' | 'author' | 'genre' | 'series' | 'seriesIndex' | 'publishedYear' | 'isbn' | 'description'>
+    Pick<
+      Book,
+      'title' | 'author' | 'narrator' | 'genre' | 'series' | 'seriesIndex' | 'publishedYear' | 'isbn' | 'description'
+    >
   >
 ): Promise<{ book: Book }> {
   return apiRequest(`/api/admin/books/${id}`, {
@@ -273,8 +301,13 @@ export async function runInboxScan(): Promise<{
   return apiRequest('/api/admin/scan', { method: 'POST' });
 }
 
-export async function searchInternetBooks(q: string): Promise<{ results: InternetBookResult[] }> {
-  return apiRequest(`/api/admin/internet/search?q=${encodeURIComponent(q)}`);
+export async function searchInternetBooks(
+  q: string,
+  mediaType: 'all' | 'ebook' | 'audio' = 'all'
+): Promise<{ results: InternetBookResult[] }> {
+  return apiRequest(
+    `/api/admin/internet/search?q=${encodeURIComponent(q)}&mediaType=${encodeURIComponent(mediaType)}`
+  );
 }
 
 export async function downloadInternetBook(book: InternetBookResult): Promise<{ book: { id: number; title: string } }> {

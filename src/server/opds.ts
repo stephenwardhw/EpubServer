@@ -1,25 +1,31 @@
 import express from 'express';
 import fs from 'fs';
 import {
-  buildContentDispositionHeader,
+  AUDIOBOOK_FORMATS,
+  type BookFormat,
   config,
   formatBookDownloadFilename,
+  getMimeTypeForFormat,
+  isAudiobookFormat,
   isPathInside,
 } from './config.ts';
 import { dbAll, dbGet } from './db.ts';
+import { streamFileWithRange } from './httpStream.ts';
 import { getVpnStatus } from './vpnGuard.ts';
 
 interface OpdsBookRow {
   id: number;
   title: string;
   author: string;
+  narrator?: string;
   genre: string;
   series: string;
   series_index: number | null;
+  duration_seconds?: number;
   description: string;
   language: string;
   published_year: string;
-  format: 'epub' | 'pdf';
+  format: BookFormat;
   filename: string;
   file_path: string;
   file_size: number;
@@ -50,10 +56,18 @@ function getBaseUrl(req: express.Request): string {
   return `${proto}://${host}`;
 }
 
+function formatOpdsDuration(seconds: number | undefined): string {
+  if (!seconds || seconds <= 0) return '';
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m`;
+  return `${Math.max(1, m)}m`;
+}
+
 function renderAcquisitionEntries(books: OpdsBookRow[], baseUrl: string): string {
   return books
     .map((book) => {
-      const mimeType = book.format === 'pdf' ? 'application/pdf' : 'application/epub+zip';
+      const mimeType = getMimeTypeForFormat(book.format);
       const downloadUrl = `${baseUrl}/opds/download/${book.id}`;
       const coverTag = book.cover_path
         ? `\n    <link rel="http://opds-spec.org/image" href="${escapeXml(
@@ -68,10 +82,21 @@ function renderAcquisitionEntries(books: OpdsBookRow[], baseUrl: string): string
           ? `${book.series} #${book.series_index}`
           : book.series
         : '';
+      const audioTag = isAudiobookFormat(book.format)
+        ? [
+            `Audiobook (${String(book.format).toUpperCase()})`,
+            formatOpdsDuration(book.duration_seconds),
+            book.narrator ? `Narrated by ${book.narrator}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : '';
       const displayTitle = seriesBadge ? `${book.title} (${seriesBadge})` : book.title;
-      const summaryText = seriesBadge
-        ? `[${seriesBadge}] ${book.description || `${book.title} by ${book.author}`}`
-        : book.description || `${book.title} by ${book.author}`;
+      const prefixes = [seriesBadge ? `[${seriesBadge}]` : '', audioTag ? `[${audioTag}]` : '']
+        .filter(Boolean)
+        .join(' ');
+      const baseSummary = book.description || `${book.title} by ${book.author}`;
+      const summaryText = prefixes ? `${prefixes} ${baseSummary}` : baseSummary;
 
       return `  <entry>
     <title>${escapeXml(displayTitle)}</title>
@@ -136,17 +161,24 @@ export function createOpdsRouter(): express.Router {
   <link rel="start" href="${escapeXml(baseUrl)}/opds" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
   <link rel="search" href="${escapeXml(baseUrl)}/opds/search.xml" type="application/opensearchdescription+xml"/>
   <entry>
-    <title>All Books</title>
+    <title>All Books &amp; Audiobooks</title>
     <id>urn:folio:all</id>
     <updated>${now}</updated>
-    <content type="text">Browse every EPUB and PDF volume in the local catalogue.</content>
+    <content type="text">Browse every EPUB, PDF, and audiobook in the local catalogue.</content>
     <link rel="subsection" href="${escapeXml(baseUrl)}/opds/books" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <title>Audiobooks</title>
+    <id>urn:folio:audiobooks</id>
+    <updated>${now}</updated>
+    <content type="text">Browse M4B, MP3, OGG, FLAC, and Opus audiobooks.</content>
+    <link rel="subsection" href="${escapeXml(baseUrl)}/opds/audiobooks" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
   </entry>
   <entry>
     <title>Recent Additions</title>
     <id>urn:folio:recent</id>
     <updated>${now}</updated>
-    <content type="text">Recently imported and downloaded books.</content>
+    <content type="text">Recently imported and downloaded books and audiobooks.</content>
     <link rel="subsection" href="${escapeXml(baseUrl)}/opds/recent" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
   </entry>
   <entry>
@@ -196,6 +228,25 @@ export function createOpdsRouter(): express.Router {
         id: 'urn:folio:books',
         title: 'All Books — Folio',
         selfHref: `${baseUrl}/opds/books`,
+        baseUrl,
+        entriesXml: renderAcquisitionEntries(books, baseUrl),
+      })
+    );
+  });
+
+  router.get('/audiobooks', async (req, res) => {
+    const baseUrl = getBaseUrl(req);
+    const placeholders = AUDIOBOOK_FORMATS.map(() => '?').join(',');
+    const books = await dbAll<OpdsBookRow>(
+      `SELECT * FROM books WHERE format IN (${placeholders}) ORDER BY title ASC`,
+      [...AUDIOBOOK_FORMATS]
+    );
+    res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
+    res.send(
+      wrapFeed({
+        id: 'urn:folio:audiobooks',
+        title: 'Audiobooks — Folio',
+        selfHref: `${baseUrl}/opds/audiobooks`,
         baseUrl,
         entriesXml: renderAcquisitionEntries(books, baseUrl),
       })
@@ -400,11 +451,16 @@ export function createOpdsRouter(): express.Router {
       res.status(404).send('Book file not found');
       return;
     }
-    const mimeType = book.format === 'pdf' ? 'application/pdf' : 'application/epub+zip';
+    const mimeType = getMimeTypeForFormat(book.format);
     const downloadName = formatBookDownloadFilename(book.author, book.title, book.format);
-    res.setHeader('Content-Type', mimeType);
-    res.setHeader('Content-Disposition', buildContentDispositionHeader('attachment', downloadName));
-    fs.createReadStream(book.file_path).pipe(res);
+    streamFileWithRange({
+      req,
+      res,
+      filePath: book.file_path,
+      mimeType,
+      disposition: 'attachment',
+      downloadName,
+    });
   });
 
   return router;

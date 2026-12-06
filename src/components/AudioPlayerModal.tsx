@@ -1,0 +1,554 @@
+import {
+  Clock,
+  Download,
+  Headphones,
+  List,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  downloadBookFile,
+  fetchAudioChapters,
+  fetchAudioStreamUrl,
+  saveReadingProgress,
+} from '../api';
+import type { AudioChapter, Book } from '../types';
+import { BookCover } from './BookCover';
+
+interface AudioPlayerModalProps {
+  book: Book;
+  onClose: () => void;
+  onProgressUpdated?: () => void;
+}
+
+function formatClock(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return '0:00';
+  const secs = Math.floor(totalSeconds);
+  const hours = Math.floor(secs / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  const rem = secs % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+const SPEED_OPTIONS = [0.8, 1, 1.25, 1.5, 1.75, 2] as const;
+
+export function AudioPlayerModal({ book, onClose, onProgressUpdated }: AudioPlayerModalProps) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const restoredPositionRef = useRef(false);
+  const lastSavedAtRef = useRef(0);
+
+  const [streamUrl, setStreamUrl] = useState<string>('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const [chapters, setChapters] = useState<AudioChapter[]>([]);
+  const [showChapters, setShowChapters] = useState(false);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState<number>(() => {
+    const saved = Number(book.progress?.location || 0);
+    return Number.isFinite(saved) && saved > 0 ? saved : 0;
+  });
+  const [duration, setDuration] = useState<number>(book.durationSeconds || 0);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [volume, setVolume] = useState<number>(1);
+  const [muted, setMuted] = useState(false);
+
+  const [sleepMinutes, setSleepMinutes] = useState<0 | 15 | 30 | 60>(0);
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0);
+
+  const persistProgress = useCallback(
+    (timeVal: number, durVal: number, force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSavedAtRef.current < 9000) return;
+      if (!Number.isFinite(timeVal) || timeVal < 0) return;
+      lastSavedAtRef.current = now;
+      const pct =
+        durVal > 0 ? Math.min(100, Math.max(0, Math.round((timeVal / durVal) * 100))) : 0;
+      saveReadingProgress(book.id, String(Math.floor(timeVal)), pct)
+        .then(() => onProgressUpdated?.())
+        .catch(() => {});
+    },
+    [book.id, onProgressUpdated]
+  );
+
+  useEffect(() => {
+    let active = true;
+    restoredPositionRef.current = false;
+    setLoading(true);
+    setError('');
+
+    Promise.all([
+      fetchAudioStreamUrl(book.id),
+      fetchAudioChapters(book.id).catch(() => ({ durationSeconds: book.durationSeconds || 0, chapters: [] })),
+    ])
+      .then(([url, chapterData]) => {
+        if (!active) return;
+        setStreamUrl(url);
+        setChapters(chapterData.chapters || []);
+        if (chapterData.durationSeconds > 0) {
+          setDuration((prev) => (prev > 0 ? prev : chapterData.durationSeconds));
+        }
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : 'Unable to load audiobook stream.');
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [book.id, book.durationSeconds]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.playbackRate = playbackRate;
+  }, [playbackRate, streamUrl]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.volume = volume;
+    audio.muted = muted;
+  }, [volume, muted, streamUrl]);
+
+  useEffect(() => {
+    if (sleepMinutes === 0) {
+      setSleepRemainingSec(0);
+      return;
+    }
+    setSleepRemainingSec(sleepMinutes * 60);
+  }, [sleepMinutes]);
+
+  useEffect(() => {
+    if (sleepMinutes === 0 || !isPlaying) return;
+    const timer = window.setInterval(() => {
+      setSleepRemainingSec((prev) => {
+        if (prev <= 1) {
+          const audio = audioRef.current;
+          if (audio) {
+            audio.pause();
+            persistProgress(audio.currentTime, audio.duration || duration, true);
+          }
+          setSleepMinutes(0);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [sleepMinutes, isPlaying, duration, persistProgress]);
+
+  const handleClose = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      persistProgress(audio.currentTime, audio.duration || duration, true);
+      audio.pause();
+    }
+    onClose();
+  }, [duration, onClose, persistProgress]);
+
+  const togglePlayPause = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || !streamUrl) return;
+    if (audio.paused) {
+      audio.play().catch((err) => {
+        setError(err instanceof Error ? err.message : 'Playback could not be started.');
+      });
+    } else {
+      audio.pause();
+    }
+  }, [streamUrl]);
+
+  const seekTo = useCallback(
+    (seconds: number) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      const maxDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+      const clamped = Math.max(0, maxDur > 0 ? Math.min(seconds, maxDur) : seconds);
+      audio.currentTime = clamped;
+      setCurrentTime(clamped);
+      persistProgress(clamped, maxDur, true);
+    },
+    [duration, persistProgress]
+  );
+
+  const skipBy = useCallback(
+    (delta: number) => {
+      const audio = audioRef.current;
+      const base = audio ? audio.currentTime : currentTime;
+      seekTo(base + delta);
+    },
+    [currentTime, seekTo]
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleClose();
+      } else if (e.key === 'ArrowLeft') {
+        skipBy(-15);
+      } else if (e.key === 'ArrowRight') {
+        skipBy(30);
+      } else if (
+        e.key === ' ' &&
+        !(e.target instanceof HTMLInputElement) &&
+        !(e.target instanceof HTMLSelectElement) &&
+        !(e.target instanceof HTMLButtonElement)
+      ) {
+        e.preventDefault();
+        togglePlayPause();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleClose, skipBy, togglePlayPause]);
+
+  const effectiveDuration = duration > 0 ? duration : currentTime;
+  const progressPct =
+    effectiveDuration > 0 ? Math.min(100, Math.round((currentTime / effectiveDuration) * 100)) : 0;
+
+  let activeChapterIndex = -1;
+  for (let i = 0; i < chapters.length; i++) {
+    if (currentTime >= chapters[i].startSeconds - 0.5) {
+      activeChapterIndex = i;
+    } else {
+      break;
+    }
+  }
+  const activeChapter = activeChapterIndex >= 0 ? chapters[activeChapterIndex] : null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-[#FBF9F5] dark:bg-[#121110] text-[#1C1917] dark:text-[#F5F2EB]">
+      {/* Header Toolbar */}
+      <header className="h-14 border-b border-stone-200 dark:border-stone-800 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          {chapters.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowChapters((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                showChapters
+                  ? 'border-[#9A3412] text-[#9A3412] dark:text-[#FDBA74] bg-[#9A3412]/10'
+                  : 'border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800'
+              }`}
+              title="Toggle Chapters"
+            >
+              <List className="w-3.5 h-3.5" />
+              Chapters ({chapters.length})
+            </button>
+          )}
+          <div className="min-w-0">
+            <h2 className="font-serif text-sm sm:text-base font-medium truncate">{book.title}</h2>
+            <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
+              {book.author}
+              {book.narrator ? ` · Narrated by ${book.narrator}` : ''}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="hidden sm:inline-block text-xs font-mono uppercase tracking-wider text-stone-500 dark:text-stone-400 mr-1">
+            {book.format}
+          </span>
+          <button
+            type="button"
+            onClick={() => downloadBookFile(book).catch((err) => setError(err instanceof Error ? err.message : 'Download failed'))}
+            title="Download Audiobook"
+            className="p-2 rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleClose}
+            title="Close Player"
+            className="p-2 rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Body */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Optional Chapter Sidebar */}
+        {showChapters && chapters.length > 0 && (
+          <aside className="w-80 border-r border-stone-200 dark:border-stone-800 bg-[#F5F2EB]/60 dark:bg-[#171513] overflow-y-auto p-4 shrink-0">
+            <div className="flex items-center justify-between pb-3 mb-3 border-b border-stone-200 dark:border-stone-800">
+              <p className="text-xs font-mono uppercase tracking-wider text-stone-500">Chapters</p>
+              <span className="text-xs font-mono tabular-nums text-stone-400">{chapters.length}</span>
+            </div>
+            <ol className="space-y-1">
+              {chapters.map((ch, idx) => {
+                const isCurrent = idx === activeChapterIndex;
+                return (
+                  <li key={`${ch.title}-${ch.startSeconds}-${idx}`}>
+                    <button
+                      type="button"
+                      onClick={() => seekTo(ch.startSeconds)}
+                      className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                        isCurrent
+                          ? 'bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FDBA74] font-semibold'
+                          : 'text-stone-700 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-stone-800'
+                      }`}
+                    >
+                      <span className="truncate">{ch.title}</span>
+                      <span className="font-mono tabular-nums text-[11px] opacity-75 shrink-0">
+                        {formatClock(ch.startSeconds)}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          </aside>
+        )}
+
+        {/* Center Listening Stage */}
+        <main className="flex-1 overflow-y-auto flex items-center justify-center p-6 sm:p-10">
+          <div className="w-full max-w-xl space-y-7">
+            {error && (
+              <div className="border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 rounded-lg px-4 py-3 text-sm">
+                {error}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row items-center sm:items-end gap-6">
+              <div className="w-44 sm:w-48 shrink-0">
+                <BookCover
+                  title={book.title}
+                  author={book.author}
+                  format={book.format}
+                  coverPath={book.coverPath}
+                  className="aspect-square w-full rounded-xl border border-stone-200 dark:border-stone-800 shadow-md"
+                />
+              </div>
+
+              <div className="flex-1 text-center sm:text-left space-y-2 min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-[#9A3412] dark:text-[#FDBA74]">
+                  <Headphones className="w-3.5 h-3.5" />
+                  Audiobook · {book.format.toUpperCase()}
+                </div>
+                <h1 className="font-serif text-2xl sm:text-3xl font-medium leading-tight text-balance">
+                  {book.title}
+                </h1>
+                <p className="text-sm text-stone-600 dark:text-stone-300">
+                  by {book.author}
+                  {book.narrator ? ` · Read by ${book.narrator}` : ''}
+                </p>
+                {book.series && (
+                  <p className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
+                    {book.series}
+                    {book.seriesIndex !== null ? ` · Book #${book.seriesIndex}` : ''}
+                  </p>
+                )}
+                {activeChapter && (
+                  <p className="text-xs text-stone-500 dark:text-stone-400 pt-1 truncate">
+                    Chapter: <span className="text-[#1C1917] dark:text-[#F5F2EB] font-medium">{activeChapter.title}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Scrub Bar */}
+            <div className="space-y-2 bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5 shadow-xs">
+              <input
+                type="range"
+                min={0}
+                max={effectiveDuration > 0 ? Math.floor(effectiveDuration) : 100}
+                value={Math.min(Math.floor(currentTime), Math.floor(effectiveDuration || 100))}
+                disabled={loading || effectiveDuration <= 0}
+                onChange={(e) => seekTo(Number(e.target.value))}
+                aria-label="Audiobook playback position"
+                className="w-full accent-[#9A3412] cursor-pointer"
+              />
+              <div className="flex items-center justify-between text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
+                <span>{formatClock(currentTime)}</span>
+                <span>{progressPct}% complete</span>
+                <span>{effectiveDuration > 0 ? formatClock(effectiveDuration) : '—'}</span>
+              </div>
+
+              {/* Primary Transport Controls */}
+              <div className="pt-4 flex items-center justify-center gap-4 sm:gap-6">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => skipBy(-15)}
+                  title="Rewind 15 seconds"
+                  className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-mono inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  15s
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loading || !streamUrl}
+                  onClick={togglePlayPause}
+                  aria-label={isPlaying ? 'Pause audiobook' : 'Play audiobook'}
+                  className="w-14 h-14 rounded-full bg-[#9A3412] hover:bg-[#7C2D12] text-white flex items-center justify-center shadow-md transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+                >
+                  {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => skipBy(30)}
+                  title="Forward 30 seconds"
+                  className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-mono inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                >
+                  30s
+                  <RotateCw className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Speed, Sleep Timer & Volume */}
+              <div className="pt-5 mt-4 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-4 text-xs">
+                {/* Playback Speed */}
+                <div className="flex items-center gap-2">
+                  <span className="text-stone-500 dark:text-stone-400">Speed</span>
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
+                    {SPEED_OPTIONS.map((rate) => (
+                      <button
+                        key={rate}
+                        type="button"
+                        onClick={() => setPlaybackRate(rate)}
+                        className={`px-2 py-1 rounded-md font-mono tabular-nums cursor-pointer whitespace-nowrap ${
+                          playbackRate === rate
+                            ? 'bg-white dark:bg-stone-800 text-[#1C1917] dark:text-white shadow-xs font-semibold'
+                            : 'text-stone-500 hover:text-[#1C1917] dark:hover:text-white'
+                        }`}
+                      >
+                        {rate}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Sleep Timer */}
+                <div className="flex items-center gap-2">
+                  <Clock className="w-3.5 h-3.5 text-stone-400" />
+                  <select
+                    value={sleepMinutes}
+                    onChange={(e) => setSleepMinutes(Number(e.target.value) as 0 | 15 | 30 | 60)}
+                    aria-label="Sleep timer"
+                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 font-mono text-xs cursor-pointer"
+                  >
+                    <option value={0}>Sleep: Off</option>
+                    <option value={15}>Sleep: 15m</option>
+                    <option value={30}>Sleep: 30m</option>
+                    <option value={60}>Sleep: 60m</option>
+                  </select>
+                  {sleepRemainingSec > 0 && (
+                    <span className="font-mono tabular-nums text-[#9A3412] dark:text-[#FDBA74]">
+                      {formatClock(sleepRemainingSec)}
+                    </span>
+                  )}
+                </div>
+
+                {/* Volume */}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMuted((m) => !m)}
+                    title={muted ? 'Unmute' : 'Mute'}
+                    className="p-1.5 rounded hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX className="w-4 h-4 text-stone-500" />
+                    ) : (
+                      <Volume2 className="w-4 h-4 text-stone-500" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setVolume(val);
+                      if (val > 0 && muted) setMuted(false);
+                    }}
+                    aria-label="Volume"
+                    className="w-20 accent-[#9A3412] cursor-pointer"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <p className="text-center text-xs text-stone-400">
+              {loading
+                ? 'Preparing authenticated audio stream...'
+                : 'Space to play/pause · Left/Right arrows to skip -15s / +30s · Esc to close'}
+            </p>
+          </div>
+        </main>
+      </div>
+
+      {/* Underlying HTML5 Audio Element */}
+      <audio
+        ref={audioRef}
+        src={streamUrl || undefined}
+        preload="metadata"
+        onLoadedMetadata={(e) => {
+          const el = e.currentTarget;
+          if (Number.isFinite(el.duration) && el.duration > 0) {
+            setDuration(el.duration);
+          }
+          if (!restoredPositionRef.current) {
+            restoredPositionRef.current = true;
+            const savedSec = Number(book.progress?.location || 0);
+            if (
+              Number.isFinite(savedSec) &&
+              savedSec > 0 &&
+              (!el.duration || savedSec < el.duration - 2)
+            ) {
+              el.currentTime = savedSec;
+              setCurrentTime(savedSec);
+            }
+          }
+        }}
+        onDurationChange={(e) => {
+          const dur = e.currentTarget.duration;
+          if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+        }}
+        onTimeUpdate={(e) => {
+          const el = e.currentTarget;
+          setCurrentTime(el.currentTime);
+          persistProgress(el.currentTime, el.duration || duration, false);
+        }}
+        onPlay={() => setIsPlaying(true)}
+        onPause={(e) => {
+          setIsPlaying(false);
+          persistProgress(e.currentTarget.currentTime, e.currentTarget.duration || duration, true);
+        }}
+        onEnded={(e) => {
+          setIsPlaying(false);
+          const dur = e.currentTarget.duration || duration;
+          persistProgress(dur, dur, true);
+        }}
+        onError={() => {
+          if (streamUrl) {
+            setError('Your browser could not decode this audio stream format directly. Try downloading the file.');
+          }
+        }}
+      />
+    </div>
+  );
+}

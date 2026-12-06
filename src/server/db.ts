@@ -206,9 +206,11 @@ async function createSchema(): Promise<void> {
         id INT AUTO_INCREMENT PRIMARY KEY,
         title VARCHAR(255) NOT NULL,
         author VARCHAR(255) NOT NULL DEFAULT 'Unknown Author',
+        narrator VARCHAR(255) NOT NULL DEFAULT '',
         genre VARCHAR(128) NOT NULL DEFAULT 'Uncategorized',
         series VARCHAR(255) NOT NULL DEFAULT '',
         series_index DOUBLE NULL DEFAULT NULL,
+        duration_seconds INT NOT NULL DEFAULT 0,
         description TEXT,
         language VARCHAR(32) NOT NULL DEFAULT 'en',
         isbn VARCHAR(64) DEFAULT '',
@@ -275,9 +277,11 @@ async function createSchema(): Promise<void> {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
         author TEXT NOT NULL DEFAULT 'Unknown Author',
+        narrator TEXT NOT NULL DEFAULT '',
         genre TEXT NOT NULL DEFAULT 'Uncategorized',
         series TEXT NOT NULL DEFAULT '',
         series_index REAL DEFAULT NULL,
+        duration_seconds INTEGER NOT NULL DEFAULT 0,
         description TEXT DEFAULT '',
         language TEXT NOT NULL DEFAULT 'en',
         isbn TEXT DEFAULT '',
@@ -324,10 +328,10 @@ async function createSchema(): Promise<void> {
     `);
   }
 
-  await ensureBooksSeriesColumns();
+  await ensureBooksExtraColumns();
 }
 
-async function ensureBooksSeriesColumns(): Promise<void> {
+async function ensureBooksExtraColumns(): Promise<void> {
   if (dbStatus.activeClient === 'mysql' && mysqlPool) {
     const [cols] = await mysqlPool.query(
       `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'books'`,
@@ -340,6 +344,12 @@ async function ensureBooksSeriesColumns(): Promise<void> {
     if (!names.has('series_index')) {
       await mysqlPool.query(`ALTER TABLE books ADD COLUMN series_index DOUBLE NULL DEFAULT NULL AFTER series`);
     }
+    if (!names.has('narrator')) {
+      await mysqlPool.query(`ALTER TABLE books ADD COLUMN narrator VARCHAR(255) NOT NULL DEFAULT '' AFTER author`);
+    }
+    if (!names.has('duration_seconds')) {
+      await mysqlPool.query(`ALTER TABLE books ADD COLUMN duration_seconds INT NOT NULL DEFAULT 0 AFTER series_index`);
+    }
   } else if (sqliteDb) {
     const cols = sqliteDb.prepare(`PRAGMA table_info(books)`).all() as Array<{ name: string }>;
     const names = new Set(cols.map((c) => c.name.toLowerCase()));
@@ -348,6 +358,12 @@ async function ensureBooksSeriesColumns(): Promise<void> {
     }
     if (!names.has('series_index')) {
       sqliteDb.exec(`ALTER TABLE books ADD COLUMN series_index REAL DEFAULT NULL`);
+    }
+    if (!names.has('narrator')) {
+      sqliteDb.exec(`ALTER TABLE books ADD COLUMN narrator TEXT NOT NULL DEFAULT ''`);
+    }
+    if (!names.has('duration_seconds')) {
+      sqliteDb.exec(`ALTER TABLE books ADD COLUMN duration_seconds INTEGER NOT NULL DEFAULT 0`);
     }
   }
 }

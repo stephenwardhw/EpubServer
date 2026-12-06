@@ -1,10 +1,11 @@
-import { BookOpen } from 'lucide-react';
+import { BookOpen, Headphones } from 'lucide-react';
 import { useState } from 'react';
+import { isAudiobookFormat, type BookFormat } from '../types';
 
 interface BookCoverProps {
   title: string;
   author: string;
-  format: 'epub' | 'pdf';
+  format: BookFormat;
   coverPath?: string;
   className?: string;
 }
@@ -32,7 +33,11 @@ export function BookCover({ title, author, format, coverPath, className = '' }: 
     >
       <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-widest text-stone-500 dark:text-stone-400">
         <span>{format}</span>
-        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+        {isAudiobookFormat(format) ? (
+          <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
+        ) : (
+          <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+        )}
       </div>
       <div className="my-auto py-4">
         <p className="font-serif text-lg leading-snug font-medium text-[#1C1917] dark:text-[#F5F2EB] line-clamp-4">

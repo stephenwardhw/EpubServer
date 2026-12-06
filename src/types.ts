@@ -1,5 +1,27 @@
 export type UserRole = 'reader' | 'admin';
 
+export type BookFormat = 'epub' | 'pdf' | 'm4b' | 'm4a' | 'mp3' | 'ogg' | 'opus' | 'flac' | 'aac' | 'wav';
+
+export const AUDIOBOOK_FORMATS: ReadonlyArray<BookFormat> = [
+  'm4b',
+  'm4a',
+  'mp3',
+  'ogg',
+  'opus',
+  'flac',
+  'aac',
+  'wav',
+];
+
+export function isAudiobookFormat(format: string | undefined): boolean {
+  return AUDIOBOOK_FORMATS.includes(String(format || '').toLowerCase() as BookFormat);
+}
+
+export interface AudioChapter {
+  title: string;
+  startSeconds: number;
+}
+
 export interface User {
   id: number;
   username: string;
@@ -13,14 +35,16 @@ export interface Book {
   id: number;
   title: string;
   author: string;
+  narrator: string;
   genre: string;
   series: string;
   seriesIndex: number | null;
+  durationSeconds: number;
   description: string;
   language: string;
   isbn: string;
   publishedYear: string;
-  format: 'epub' | 'pdf';
+  format: BookFormat;
   filename: string;
   fileSize: number;
   coverPath: string;
@@ -88,6 +112,7 @@ export interface AdminOverview {
     totalBooks: number;
     epubCount: number;
     pdfCount: number;
+    audioCount: number;
     userCount: number;
     inboxPendingCount: number;
   };
@@ -117,11 +142,11 @@ export interface AdminOverview {
 
 export interface InternetBookResult {
   externalId: string;
-  source: 'gutenberg' | 'openlibrary';
+  source: 'gutenberg' | 'openlibrary' | 'librivox';
   title: string;
   author: string;
   genre: string;
-  format: 'epub' | 'pdf';
+  format: BookFormat;
   downloadUrl: string;
   coverUrl: string;
   language: string;

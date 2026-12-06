@@ -1,7 +1,7 @@
-import { BookOpen, Download, Lock, Moon, Search, Smartphone, Sun, X } from 'lucide-react';
+import { BookOpen, Download, Headphones, Lock, Moon, Search, Smartphone, Sun, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { downloadBookFile, fetchBooks } from '../api';
-import type { Book, FacetItem, ServerMeta, User } from '../types';
+import { isAudiobookFormat, type Book, type FacetItem, type ServerMeta, type User } from '../types';
 import { BookCover } from './BookCover';
 
 interface PublicLibraryProps {
@@ -20,6 +20,16 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDuration(seconds: number): string {
+  if (!seconds || seconds <= 0) return '';
+  const totalMins = Math.floor(seconds / 60);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  if (mins > 0) return `${mins}m`;
+  return `${Math.round(seconds)}s`;
 }
 
 export function PublicLibrary({
@@ -44,7 +54,7 @@ export function PublicLibrary({
   const [selectedGenre, setSelectedGenre] = useState('all');
   const [selectedAuthor, setSelectedAuthor] = useState('all');
   const [selectedSeries, setSelectedSeries] = useState('all');
-  const [selectedFormat, setSelectedFormat] = useState<'all' | 'epub' | 'pdf'>('all');
+  const [selectedFormat, setSelectedFormat] = useState<'all' | 'epub' | 'pdf' | 'audio'>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'series'>('grid');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
 
@@ -123,11 +133,11 @@ export function PublicLibrary({
                 Personal Digital Library · OPDS &amp; Direct Reader
               </p>
               <h1 className="font-serif text-4xl md:text-5xl leading-[1.12] font-medium text-[#1C1917] dark:text-[#F5F2EB] text-balance max-w-2xl">
-                A quiet reading room for your local EPUB and PDF collection.
+                A quiet reading room for your local e-book and audiobook collection.
               </h1>
               <p className="text-base text-stone-600 dark:text-stone-300 leading-relaxed max-w-xl">
-                Read directly in the browser with saved progress, search your local shelves by title, author, or
-                genre, or connect Moon+ Reader on Android via OPDS.
+                Read EPUBs and PDFs or listen to audiobooks directly in the browser with saved progress, search your
+                local shelves by title, author, or series, or connect Moon+ Reader on Android via OPDS.
               </p>
             </div>
 
@@ -138,8 +148,12 @@ export function PublicLibrary({
                   onClick={() => onReadBook(featuredBook)}
                   className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <BookOpen className="w-4 h-4" />
-                  Read Featured Volume
+                  {isAudiobookFormat(featuredBook.format) ? (
+                    <Headphones className="w-4 h-4" />
+                  ) : (
+                    <BookOpen className="w-4 h-4" />
+                  )}
+                  {isAudiobookFormat(featuredBook.format) ? 'Listen to Featured Volume' : 'Read Featured Volume'}
                 </button>
               ) : null}
               <button
@@ -215,7 +229,7 @@ export function PublicLibrary({
 
             {/* Format segmented buttons */}
             <div className="flex items-center gap-1 p-1 bg-stone-100 dark:bg-stone-900 rounded-lg border border-stone-200 dark:border-stone-800">
-              {(['all', 'epub', 'pdf'] as const).map((fmt) => (
+              {(['all', 'epub', 'pdf', 'audio'] as const).map((fmt) => (
                 <button
                   key={fmt}
                   type="button"
@@ -226,7 +240,7 @@ export function PublicLibrary({
                       : 'text-stone-600 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white'
                   }`}
                 >
-                  {fmt === 'all' ? 'All' : fmt}
+                  {fmt === 'all' ? 'All' : fmt === 'audio' ? 'Audio' : fmt}
                 </button>
               ))}
             </div>
@@ -437,6 +451,9 @@ export function PublicLibrary({
                                     <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
                                       {book.author} · {book.genre} ·{' '}
                                       <span className="font-mono uppercase">{book.format}</span>
+                                      {book.durationSeconds > 0 ? (
+                                        <span className="font-mono tabular-nums"> · {formatDuration(book.durationSeconds)}</span>
+                                      ) : null}
                                     </p>
                                   </div>
                                 </div>
@@ -447,10 +464,16 @@ export function PublicLibrary({
                                     onClick={() => onReadBook(book)}
                                     className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer py-1 whitespace-nowrap"
                                   >
-                                    <BookOpen className="w-3.5 h-3.5" />
+                                    {isAudiobookFormat(book.format) ? (
+                                      <Headphones className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <BookOpen className="w-3.5 h-3.5" />
+                                    )}
                                     {book.progress && book.progress.percentage > 0
                                       ? `Resume (${book.progress.percentage}%)`
-                                      : 'Read'}
+                                      : isAudiobookFormat(book.format)
+                                        ? 'Listen'
+                                        : 'Read'}
                                   </button>
                                   <button
                                     type="button"
@@ -554,7 +577,11 @@ export function PublicLibrary({
                         <span aria-hidden="true">·</span>
                         <span className="uppercase font-mono">{book.format}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{formatBytes(book.fileSize)}</span>
+                        <span className="font-mono tabular-nums">
+                          {book.durationSeconds > 0
+                            ? formatDuration(book.durationSeconds)
+                            : formatBytes(book.fileSize)}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -565,10 +592,16 @@ export function PublicLibrary({
                       onClick={() => onReadBook(book)}
                       className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer py-1 whitespace-nowrap"
                     >
-                      <BookOpen className="w-3.5 h-3.5" />
+                      {isAudiobookFormat(book.format) ? (
+                        <Headphones className="w-3.5 h-3.5" />
+                      ) : (
+                        <BookOpen className="w-3.5 h-3.5" />
+                      )}
                       {book.progress && book.progress.percentage > 0
                         ? `Resume (${book.progress.percentage}%)`
-                        : 'Read Now'}
+                        : isAudiobookFormat(book.format)
+                          ? 'Listen Now'
+                          : 'Read Now'}
                     </button>
                     <button
                       type="button"
@@ -624,7 +657,10 @@ export function PublicLibrary({
                     {selectedBook.genre} · {selectedBook.format.toUpperCase()}
                   </p>
                   <h2 className="font-serif text-2xl font-medium leading-tight">{selectedBook.title}</h2>
-                  <p className="text-sm text-stone-600 dark:text-stone-300">by {selectedBook.author}</p>
+                  <p className="text-sm text-stone-600 dark:text-stone-300">
+                    by {selectedBook.author}
+                    {selectedBook.narrator ? ` · Narrated by ${selectedBook.narrator}` : ''}
+                  </p>
                 </div>
 
                 <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
@@ -639,6 +675,18 @@ export function PublicLibrary({
                         {selectedBook.series}
                         {selectedBook.seriesIndex !== null ? ` · Book #${selectedBook.seriesIndex}` : ''}
                       </dd>
+                    </div>
+                  )}
+                  {selectedBook.narrator && (
+                    <div>
+                      <dt className="text-stone-400">Narrator</dt>
+                      <dd className="truncate">{selectedBook.narrator}</dd>
+                    </div>
+                  )}
+                  {selectedBook.durationSeconds > 0 && (
+                    <div>
+                      <dt className="text-stone-400">Duration</dt>
+                      <dd className="font-mono tabular-nums">{formatDuration(selectedBook.durationSeconds)}</dd>
                     </div>
                   )}
                   <div>
@@ -706,8 +754,12 @@ export function PublicLibrary({
                     }}
                     className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center gap-2 cursor-pointer"
                   >
-                    <BookOpen className="w-4 h-4" />
-                    Open Reader
+                    {isAudiobookFormat(selectedBook.format) ? (
+                      <Headphones className="w-4 h-4" />
+                    ) : (
+                      <BookOpen className="w-4 h-4" />
+                    )}
+                    {isAudiobookFormat(selectedBook.format) ? 'Open Audio Player' : 'Open Reader'}
                   </button>
                   <button
                     type="button"

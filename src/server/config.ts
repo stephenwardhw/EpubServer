@@ -150,6 +150,56 @@ export function pruneEmptySubdirs(dir: string, rootDir: string): void {
   }
 }
 
+export type BookFormat = 'epub' | 'pdf' | 'm4b' | 'm4a' | 'mp3' | 'ogg' | 'opus' | 'flac' | 'aac' | 'wav';
+
+export const AUDIOBOOK_FORMATS = ['m4b', 'm4a', 'mp3', 'ogg', 'opus', 'flac', 'aac', 'wav'] as const;
+export const AUDIOBOOK_EXTENSIONS = ['.m4b', '.m4a', '.mp3', '.ogg', '.oga', '.opus', '.flac', '.aac', '.wav'] as const;
+export const SUPPORTED_BOOK_EXTENSIONS = ['.epub', '.pdf', ...AUDIOBOOK_EXTENSIONS] as const;
+
+export function isAudiobookFormat(format: string | undefined): boolean {
+  const lower = String(format || '').toLowerCase();
+  return (AUDIOBOOK_FORMATS as readonly string[]).includes(lower);
+}
+
+export function getFormatFromExtension(ext: string): BookFormat | null {
+  const clean = ext.toLowerCase().trim();
+  if (clean === '.epub') return 'epub';
+  if (clean === '.pdf') return 'pdf';
+  if (clean === '.m4b') return 'm4b';
+  if (clean === '.m4a') return 'm4a';
+  if (clean === '.mp3') return 'mp3';
+  if (clean === '.ogg' || clean === '.oga') return 'ogg';
+  if (clean === '.opus') return 'opus';
+  if (clean === '.flac') return 'flac';
+  if (clean === '.aac') return 'aac';
+  if (clean === '.wav') return 'wav';
+  return null;
+}
+
+export function getMimeTypeForFormat(format: string | undefined): string {
+  switch (String(format || '').toLowerCase()) {
+    case 'pdf':
+      return 'application/pdf';
+    case 'm4b':
+    case 'm4a':
+      return 'audio/mp4';
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'ogg':
+      return 'audio/ogg';
+    case 'opus':
+      return 'audio/opus';
+    case 'flac':
+      return 'audio/flac';
+    case 'aac':
+      return 'audio/aac';
+    case 'wav':
+      return 'audio/wav';
+    default:
+      return 'application/epub+zip';
+  }
+}
+
 export function formatBookDownloadFilename(
   author: string | undefined,
   title: string | undefined,
@@ -168,7 +218,9 @@ export function formatBookDownloadFilename(
 
   const safeAuthor = cleanSegment(author, 'Unknown Author', 72);
   const safeTitle = cleanSegment(title, 'Untitled Book', 110);
-  const ext = String(format || 'epub').toLowerCase() === 'pdf' ? 'pdf' : 'epub';
+  const lower = String(format || 'epub').toLowerCase();
+  const validFormats = new Set<string>(['epub', 'pdf', ...AUDIOBOOK_FORMATS]);
+  const ext = validFormats.has(lower) ? lower : 'epub';
   return `${safeAuthor} - ${safeTitle}.${ext}`;
 }
 
@@ -186,5 +238,6 @@ export function buildContentDispositionHeader(
   );
   return `${disposition}; filename="${asciiSafe}"; filename*=UTF-8''${encoded}`;
 }
+
 
 

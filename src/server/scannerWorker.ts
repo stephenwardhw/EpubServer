@@ -2,13 +2,17 @@ import fs from 'fs';
 import { parentPort, threadId } from 'node:worker_threads';
 import path from 'path';
 import {
+  getFormatFromExtension,
+  isAudiobookFormat,
   isPathInside,
   pruneEmptySubdirs,
   resolveCatalogueDestination,
   sanitizeFilename,
+  SUPPORTED_BOOK_EXTENSIONS,
 } from './config.ts';
 import {
   enrichMetadataOnline,
+  extractLocalAudioMetadata,
   extractLocalEpubMetadata,
   extractLocalPdfMetadata,
 } from './metadata.ts';
@@ -45,7 +49,7 @@ function collectFilesRecursive(dir: string, baseRoot: string): string[] {
     } else if (entry.isFile()) {
       if (entry.name.startsWith('.tmp-')) continue;
       const ext = path.extname(entry.name).toLowerCase();
-      if (ext === '.epub' || ext === '.pdf') {
+      if ((SUPPORTED_BOOK_EXTENSIONS as readonly string[]).includes(ext)) {
         results.push(full);
       }
     }
@@ -131,11 +135,13 @@ async function runScanPass(input: {
         log('info', `${progressTag} Inspecting inbox file: ${relSrc}`);
 
         const ext = path.extname(srcPath).toLowerCase();
-        const format = ext === '.pdf' ? 'pdf' : 'epub';
+        const format = getFormatFromExtension(ext) || 'epub';
         const localMeta =
           format === 'pdf'
             ? await extractLocalPdfMetadata(srcPath)
-            : await extractLocalEpubMetadata(srcPath);
+            : isAudiobookFormat(format)
+              ? await extractLocalAudioMetadata(srcPath)
+              : await extractLocalEpubMetadata(srcPath);
 
         if (abortRequested) break;
 
@@ -178,9 +184,11 @@ async function runScanPass(input: {
           book: {
             title: metadata.title,
             author: metadata.author,
+            narrator: metadata.narrator || '',
             genre: metadata.genre,
             series: metadata.series || '',
             seriesIndex: metadata.seriesIndex ?? null,
+            durationSeconds: metadata.durationSeconds || 0,
             description: metadata.description,
             language: metadata.language,
             isbn: metadata.isbn,
@@ -238,11 +246,13 @@ async function runScanPass(input: {
         log('info', `${tag} Indexing ${relPath}`);
 
         const ext = path.extname(full).toLowerCase();
-        const format = ext === '.pdf' ? 'pdf' : 'epub';
+        const format = getFormatFromExtension(ext) || 'epub';
         const localMeta =
           format === 'pdf'
             ? await extractLocalPdfMetadata(full)
-            : await extractLocalEpubMetadata(full);
+            : isAudiobookFormat(format)
+              ? await extractLocalAudioMetadata(full)
+              : await extractLocalEpubMetadata(full);
         const { metadata, enriched } = await enrichMetadataOnline(localMeta);
         const stat = fs.statSync(full);
 
@@ -251,9 +261,11 @@ async function runScanPass(input: {
           book: {
             title: metadata.title,
             author: metadata.author,
+            narrator: metadata.narrator || '',
             genre: metadata.genre,
             series: metadata.series || '',
             seriesIndex: metadata.seriesIndex ?? null,
+            durationSeconds: metadata.durationSeconds || 0,
             description: metadata.description,
             language: metadata.language,
             isbn: metadata.isbn,

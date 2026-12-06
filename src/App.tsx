@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchAuthStatus, fetchServerMeta, setAuthToken } from './api';
 import { AdminConsole } from './components/AdminConsole';
+import { AudioPlayerModal } from './components/AudioPlayerModal';
 import { AuthModal } from './components/AuthModal';
 import { EpubReaderModal } from './components/EpubReaderModal';
 import { OpdsModal } from './components/OpdsModal';
 import { PdfReaderModal } from './components/PdfReaderModal';
 import { PublicLibrary } from './components/PublicLibrary';
 import { TopBar } from './components/TopBar';
-import type { Book, ServerMeta, User } from './types';
+import { isAudiobookFormat, type Book, type ServerMeta, type User } from './types';
 
 function readInitialRoute(): 'library' | 'admin' {
   return window.location.pathname.startsWith('/admin') ? 'admin' : 'library';
@@ -135,6 +136,14 @@ export default function App() {
 
       {activeBook && activeBook.format === 'pdf' && (
         <PdfReaderModal
+          book={activeBook}
+          onClose={() => setActiveBook(null)}
+          onProgressUpdated={() => setRefreshSignal((s) => s + 1)}
+        />
+      )}
+
+      {activeBook && isAudiobookFormat(activeBook.format) && (
+        <AudioPlayerModal
           book={activeBook}
           onClose={() => setActiveBook(null)}
           onProgressUpdated={() => setRefreshSignal((s) => s + 1)}

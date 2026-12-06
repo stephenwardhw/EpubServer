@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { XMLParser } from 'fast-xml-parser';
 import fs from 'fs';
 import JSZip from 'jszip';
+import { parseFile, selectCover } from 'music-metadata';
 import path from 'path';
 import { PDFDocument } from 'pdf-lib';
 import { config, isPathInside } from './config.ts';
@@ -10,9 +11,11 @@ import { logInfo, logWarn } from './logger.ts';
 export interface ExtractedMetadata {
   title: string;
   author: string;
+  narrator: string;
   genre: string;
   series: string;
   seriesIndex: number | null;
+  durationSeconds: number;
   description: string;
   language: string;
   isbn: string;
@@ -116,9 +119,11 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
   const result: ExtractedMetadata = {
     title: fallback.title,
     author: fallback.author,
+    narrator: '',
     genre: 'Uncategorized',
     series: '',
     seriesIndex: null,
+    durationSeconds: 0,
     description: '',
     language: 'en',
     isbn: '',
@@ -277,9 +282,11 @@ export async function extractLocalPdfMetadata(filePath: string): Promise<Extract
   const result: ExtractedMetadata = {
     title: fallback.title,
     author: fallback.author,
+    narrator: '',
     genre: 'Monograph / PDF',
     series: '',
     seriesIndex: null,
+    durationSeconds: 0,
     description: '',
     language: 'en',
     isbn: '',
@@ -313,13 +320,198 @@ export async function extractLocalPdfMetadata(filePath: string): Promise<Extract
   return result;
 }
 
-const ALLOWED_COVER_HOSTS = new Set(['covers.openlibrary.org', 'www.gutenberg.org', 'gutenberg.org']);
+export async function extractLocalAudioMetadata(filePath: string): Promise<ExtractedMetadata> {
+  const fallback = inferFromFilename(filePath);
+  const result: ExtractedMetadata = {
+    title: fallback.title,
+    author: fallback.author,
+    narrator: '',
+    genre: 'Audiobook',
+    series: '',
+    seriesIndex: null,
+    durationSeconds: 0,
+    description: '',
+    language: 'en',
+    isbn: '',
+    publishedYear: '',
+    coverPath: '',
+  };
+
+  try {
+    const parsed = await parseFile(filePath, { duration: true, skipCovers: false });
+    const { common, format } = parsed;
+
+    const tagTitle = common.title?.trim() || common.album?.trim();
+    if (tagTitle) result.title = tagTitle.slice(0, 250);
+
+    const tagAuthor = (
+      common.albumArtist ||
+      common.albumArtists?.[0] ||
+      common.artist ||
+      common.artists?.[0] ||
+      ''
+    ).trim();
+    if (tagAuthor) result.author = tagAuthor.slice(0, 250);
+
+    const tagNarrator =
+      common.composers?.[0]?.trim() ||
+      (common.albumArtist && common.artist && common.artist.trim() !== common.albumArtist.trim()
+        ? common.artist.trim()
+        : '');
+    if (tagNarrator) result.narrator = tagNarrator.slice(0, 250);
+
+    if (common.genres && common.genres.length > 0) {
+      const normalized = normalizeGenre(common.genres);
+      if (normalized && normalized.toLowerCase() !== 'audiobooks' && normalized.toLowerCase() !== 'speech') {
+        result.genre = normalized;
+      }
+    }
+
+    if (common.grouping?.trim()) {
+      const parsedGroup = parseSeriesTag(common.grouping);
+      if (parsedGroup.series) {
+        result.series = parsedGroup.series.slice(0, 200);
+        result.seriesIndex = parsedGroup.seriesIndex;
+      }
+    } else if (common.movement?.trim()) {
+      result.series = common.movement.trim().slice(0, 200);
+      if (typeof common.movementNumber === 'number' && common.movementNumber > 0) {
+        result.seriesIndex = common.movementNumber;
+      }
+    } else if (
+      common.album?.trim() &&
+      common.title?.trim() &&
+      common.album.trim().toLowerCase() !== common.title.trim().toLowerCase()
+    ) {
+      const parsedAlbum = parseSeriesTag(common.album);
+      if (parsedAlbum.series) {
+        result.series = parsedAlbum.series.slice(0, 200);
+        result.seriesIndex =
+          parsedAlbum.seriesIndex ??
+          (typeof common.trackNumber === 'number' && common.trackNumber > 0 ? common.trackNumber : null);
+      }
+    }
+
+    if (common.year) {
+      result.publishedYear = String(common.year);
+    } else if (common.date) {
+      const ym = String(common.date).match(/\d{4}/);
+      if (ym) result.publishedYear = ym[0];
+    }
+
+    const firstComment = common.comments?.[0];
+    const commentText =
+      typeof firstComment === 'string'
+        ? firstComment
+        : firstComment && typeof firstComment === 'object' && 'text' in firstComment
+          ? String((firstComment as { text?: string }).text || '')
+          : '';
+    const descCandidate = common.longDescription || commentText || common.description?.[0] || '';
+    if (descCandidate.trim()) {
+      result.description = descCandidate.replace(/\s+/g, ' ').trim().slice(0, 1200);
+    }
+
+    if (common.language) {
+      result.language = common.language.slice(0, 16);
+    }
+
+    if (typeof format.duration === 'number' && Number.isFinite(format.duration) && format.duration > 0) {
+      result.durationSeconds = Math.round(format.duration);
+    }
+
+    const cover = selectCover(common.picture);
+    if (cover && cover.data && cover.data.length > 0 && cover.data.length < 10 * 1024 * 1024) {
+      const ext = cover.format?.includes('png') ? '.png' : cover.format?.includes('webp') ? '.webp' : '.jpg';
+      const coverFilename = `cover_${crypto.randomBytes(8).toString('hex')}${ext}`;
+      const destCover = path.resolve(config.coversDir, coverFilename);
+      if (isPathInside(config.coversDir, destCover)) {
+        fs.writeFileSync(destCover, Buffer.from(cover.data));
+        result.coverPath = `/covers/${coverFilename}`;
+      }
+    }
+  } catch (err) {
+    logWarn(
+      'metadata',
+      `Audio tag inspection fell back to filename for "${path.basename(filePath)}": ${err instanceof Error ? err.message : 'unreadable tags'}`
+    );
+  }
+
+  return result;
+}
+
+export async function extractAudioChapters(
+  filePath: string
+): Promise<Array<{ title: string; startSeconds: number }>> {
+  try {
+    const parsed = await parseFile(filePath, {
+      duration: true,
+      skipCovers: true,
+      includeChapters: true,
+    });
+    const chapters: Array<{ title: string; startSeconds: number }> = [];
+
+    const commonChapters = parsed.common.chapters;
+    if (Array.isArray(commonChapters)) {
+      const sampleRate = parsed.format.sampleRate || 44100;
+      for (let i = 0; i < commonChapters.length; i++) {
+        const ch = commonChapters[i];
+        const startSec =
+          typeof ch.start === 'number'
+            ? ch.start / (ch.timeScale && ch.timeScale > 0 ? ch.timeScale : 1)
+            : typeof ch.sampleOffset === 'number'
+              ? ch.sampleOffset / sampleRate
+              : 0;
+        chapters.push({
+          title: ch.title?.trim() || `Chapter ${i + 1}`,
+          startSeconds: Math.max(0, Math.round(startSec)),
+        });
+      }
+    }
+
+    if (chapters.length === 0) {
+      for (const tags of Object.values(parsed.native || {})) {
+        for (const tag of tags) {
+          if (tag.id === 'CHAP' && tag.value && typeof tag.value === 'object') {
+            const v = tag.value as {
+              startTime?: number;
+              elementId?: string;
+              tags?: { title?: string };
+            };
+            const startMs = typeof v.startTime === 'number' ? v.startTime : 0;
+            chapters.push({
+              title: v.tags?.title?.trim() || v.elementId || `Chapter ${chapters.length + 1}`,
+              startSeconds: Math.max(0, Math.round(startMs / 1000)),
+            });
+          }
+        }
+      }
+    }
+
+    return chapters.sort((a, b) => a.startSeconds - b.startSeconds);
+  } catch {
+    return [];
+  }
+}
+
+const ALLOWED_COVER_HOSTS = new Set([
+  'covers.openlibrary.org',
+  'www.gutenberg.org',
+  'gutenberg.org',
+  'archive.org',
+  'www.archive.org',
+  'librivox.org',
+]);
+
+function isAllowedCoverHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return ALLOWED_COVER_HOSTS.has(lower) || lower.endsWith('.archive.org') || lower.endsWith('.librivox.org');
+}
 
 export async function downloadCoverSafely(urlString: string): Promise<string> {
   try {
     const parsed = new URL(urlString);
     if (!['https:', 'http:'].includes(parsed.protocol)) return '';
-    if (!ALLOWED_COVER_HOSTS.has(parsed.hostname.toLowerCase())) return '';
+    if (!isAllowedCoverHost(parsed.hostname)) return '';
 
     const resp = await fetch(parsed.toString(), {
       signal: AbortSignal.timeout(5000),
@@ -530,7 +722,12 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
           updated.author = doc.author_name[0];
           enriched = true;
         }
-        if ((updated.genre === 'Uncategorized' || updated.genre === 'Monograph / PDF') && doc.subject?.length) {
+        if (
+          (updated.genre === 'Uncategorized' ||
+            updated.genre === 'Monograph / PDF' ||
+            updated.genre === 'Audiobook') &&
+          doc.subject?.length
+        ) {
           updated.genre = normalizeGenre(doc.subject.slice(0, 8));
           enriched = true;
         }
@@ -589,7 +786,12 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
   }
 
   // Secondary check on Gutendex if still missing genre/author
-  if (!enriched || updated.genre === 'Uncategorized' || updated.author === 'Unknown Author') {
+  if (
+    !enriched ||
+    updated.genre === 'Uncategorized' ||
+    updated.genre === 'Audiobook' ||
+    updated.author === 'Unknown Author'
+  ) {
     try {
       const gParams = new URLSearchParams({ search: current.title });
       const gResp = await fetch(`https://gutendex.com/books?${gParams.toString()}`, {
@@ -612,7 +814,10 @@ export async function enrichMetadataOnline(current: ExtractedMetadata): Promise<
             enriched = true;
           }
           const tags = [...(match.subjects || []), ...(match.bookshelves || [])];
-          if ((updated.genre === 'Uncategorized' || updated.genre === 'Literature') && tags.length > 0) {
+          if (
+            (updated.genre === 'Uncategorized' || updated.genre === 'Literature' || updated.genre === 'Audiobook') &&
+            tags.length > 0
+          ) {
             updated.genre = normalizeGenre(tags);
             enriched = true;
           }

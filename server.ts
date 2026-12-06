@@ -7,25 +7,35 @@ import { createServer as createViteServer } from 'vite';
 import {
   attachUserIfPresent,
   createSessionToken,
+  createStreamTicket,
   hashPassword,
   requireAdmin,
   requireAuth,
   verifyPassword,
+  verifyStreamTicket,
 } from './src/server/auth.ts';
 import {
-  buildContentDispositionHeader,
+  AUDIOBOOK_FORMATS,
+  type BookFormat,
   config,
   ensureDirectories,
   formatBookDownloadFilename,
+  getFormatFromExtension,
+  getMimeTypeForFormat,
+  isAudiobookFormat,
   isPathInside,
   pruneEmptySubdirs,
   resolveCatalogueDestination,
+  SUPPORTED_BOOK_EXTENSIONS,
 } from './src/server/config.ts';
 import { dbAll, dbGet, dbRun, dbStatus, getSetting, initDatabase, setSetting } from './src/server/db.ts';
+import { streamFileWithRange } from './src/server/httpStream.ts';
 import { downloadFreeBookToCatalogue, sanitizeFilename, searchFreeInternetBooks } from './src/server/internetBooks.ts';
 import { logError, logInfo } from './src/server/logger.ts';
 import {
   enrichMetadataOnline,
+  extractAudioChapters,
+  extractLocalAudioMetadata,
   extractLocalEpubMetadata,
   extractLocalPdfMetadata,
   lookupSeriesOnline,
@@ -48,14 +58,16 @@ interface BookRow {
   id: number;
   title: string;
   author: string;
+  narrator?: string;
   genre: string;
   series: string;
   series_index: number | null;
+  duration_seconds?: number;
   description: string;
   language: string;
   isbn: string;
   published_year: string;
-  format: 'epub' | 'pdf';
+  format: BookFormat;
   filename: string;
   file_path: string;
   file_size: number;
@@ -67,22 +79,44 @@ interface BookRow {
   updated_at: string;
 }
 
+const uploadTempDir = path.resolve(path.dirname(config.sqlitePath), 'uploads');
 const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      fs.mkdirSync(uploadTempDir, { recursive: true });
+      cb(null, uploadTempDir);
+    },
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      cb(null, sanitizeFilename('upload', ext || '.bin'));
+    },
+  }),
+  limits: { fileSize: 2 * 1024 * 1024 * 1024 },
 });
+
+function moveUploadedTempFile(srcPath: string, destPath: string): void {
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  try {
+    fs.renameSync(srcPath, destPath);
+  } catch {
+    fs.copyFileSync(srcPath, destPath);
+    fs.unlinkSync(srcPath);
+  }
+}
 
 function serializeBook(b: BookRow, progress?: { location: string; percentage: number }) {
   return {
     id: b.id,
     title: b.title,
     author: b.author,
+    narrator: b.narrator || '',
     genre: b.genre,
     series: b.series || '',
     seriesIndex:
       b.series_index !== null && b.series_index !== undefined && Number.isFinite(Number(b.series_index))
         ? Number(b.series_index)
         : null,
+    durationSeconds: Number(b.duration_seconds || 0),
     description: b.description,
     language: b.language,
     isbn: b.isbn,
@@ -352,7 +386,11 @@ async function startServer() {
       conditions.push('series = ?');
       params.push(series);
     }
-    if (format === 'epub' || format === 'pdf') {
+    if (format === 'audio') {
+      const placeholders = AUDIOBOOK_FORMATS.map(() => '?').join(',');
+      conditions.push(`format IN (${placeholders})`);
+      params.push(...AUDIOBOOK_FORMATS);
+    } else if (format === 'epub' || format === 'pdf' || (AUDIOBOOK_FORMATS as readonly string[]).includes(format)) {
       conditions.push('format = ?');
       params.push(format);
     }
@@ -417,21 +455,68 @@ async function startServer() {
     res.json({ book: serializeBook(book, progress) });
   });
 
-  app.get('/api/books/:id/content', requireCatalogAccess, async (req, res) => {
+  async function authorizeBookContentAccess(
+    req: express.Request,
+    bookId: number
+  ): Promise<{ allowed: boolean; viaUser: boolean }> {
+    if (req.user) {
+      return { allowed: true, viaUser: true };
+    }
+    const ticket = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
+    if (ticket) {
+      const userId = verifyStreamTicket(ticket, bookId);
+      if (userId) {
+        const activeUser = await dbGet<{ id: number }>(
+          'SELECT id FROM users WHERE id = ? AND is_active = 1',
+          [userId]
+        );
+        if (activeUser) {
+          return { allowed: true, viaUser: true };
+        }
+      }
+    }
+    const vpn = await getVpnStatus(req);
+    if (vpn.matchesVpnCidr && config.publicCatalogOpen) {
+      return { allowed: true, viaUser: false };
+    }
+    return { allowed: false, viaUser: false };
+  }
+
+  app.get('/api/books/:id/stream-ticket', requireCatalogAccess, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
     if (!req.user) {
       const vpn = await getVpnStatus(req);
       if (!vpn.matchesVpnCidr) {
         res.status(401).json({
-          error: 'Reader sign-in required to download books outside the local VPN.',
+          error: 'Reader sign-in required to stream or download books outside the local VPN.',
           requiresReaderAuth: true,
         });
         return;
       }
+      res.json({ url: `/api/books/${id}/content` });
+      return;
     }
 
+    const ticket = createStreamTicket(req.user.id, id);
+    res.json({ url: `/api/books/${id}/content?ticket=${encodeURIComponent(ticket)}` });
+  });
+
+  app.get('/api/books/:id/chapters', requireCatalogAccess, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const access = await authorizeBookContentAccess(req, id);
+    if (!access.allowed) {
+      res.status(401).json({
+        error: 'Reader sign-in required to access audiobooks outside the local VPN.',
+        requiresReaderAuth: true,
+      });
       return;
     }
     const book = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
@@ -439,13 +524,51 @@ async function startServer() {
       res.status(404).json({ error: 'Book file missing from local storage.' });
       return;
     }
+    if (!isAudiobookFormat(book.format)) {
+      res.json({ durationSeconds: 0, chapters: [] });
+      return;
+    }
+    const chapters = await extractAudioChapters(book.file_path);
+    res.json({
+      durationSeconds: Number(book.duration_seconds || 0),
+      chapters,
+    });
+  });
 
-    const mimeType = book.format === 'pdf' ? 'application/pdf' : 'application/epub+zip';
+  app.get('/api/books/:id/content', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const access = await authorizeBookContentAccess(req, id);
+    if (!access.allowed) {
+      res.status(401).json({
+        error: config.publicCatalogOpen
+          ? 'Reader sign-in required to download books outside the local VPN.'
+          : 'Please sign in with a Reader or Administrator account to access books.',
+        requiresReaderAuth: true,
+      });
+      return;
+    }
+
+    const book = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!book || !fs.existsSync(book.file_path) || !isPathInside(config.libraryDir, book.file_path)) {
+      res.status(404).json({ error: 'Book file missing from local storage.' });
+      return;
+    }
+
+    const mimeType = getMimeTypeForFormat(book.format);
     const disposition = req.query.download === '1' ? 'attachment' : 'inline';
     const downloadName = formatBookDownloadFilename(book.author, book.title, book.format);
-    res.setHeader('Content-Type', mimeType);
-    res.setHeader('Content-Disposition', buildContentDispositionHeader(disposition, downloadName));
-    fs.createReadStream(book.file_path).pipe(res);
+    streamFileWithRange({
+      req,
+      res,
+      filePath: book.file_path,
+      mimeType,
+      disposition,
+      downloadName,
+    });
   });
 
   app.post('/api/books/:id/progress', requireAuth, async (req, res) => {
@@ -489,6 +612,11 @@ async function startServer() {
     const totalBooksRow = await dbGet<{ count: number }>('SELECT COUNT(*) as count FROM books');
     const epubRow = await dbGet<{ count: number }>("SELECT COUNT(*) as count FROM books WHERE format = 'epub'");
     const pdfRow = await dbGet<{ count: number }>("SELECT COUNT(*) as count FROM books WHERE format = 'pdf'");
+    const audioPlaceholders = AUDIOBOOK_FORMATS.map(() => '?').join(',');
+    const audioRow = await dbGet<{ count: number }>(
+      `SELECT COUNT(*) as count FROM books WHERE format IN (${audioPlaceholders})`,
+      [...AUDIOBOOK_FORMATS]
+    );
     const usersRow = await dbGet<{ count: number }>('SELECT COUNT(*) as count FROM users');
     const scanLogs = await getRecentScanLogs(10);
     const vpn = await getVpnStatus(req);
@@ -505,6 +633,7 @@ async function startServer() {
         totalBooks: Number(totalBooksRow?.count || 0),
         epubCount: Number(epubRow?.count || 0),
         pdfCount: Number(pdfRow?.count || 0),
+        audioCount: Number(audioRow?.count || 0),
         userCount: Number(usersRow?.count || 0),
         inboxPendingCount,
       },
@@ -541,6 +670,8 @@ async function startServer() {
 
     const title = String(req.body?.title ?? existing.title).trim() || existing.title;
     const author = String(req.body?.author ?? existing.author).trim() || 'Unknown Author';
+    const narrator =
+      req.body?.narrator !== undefined ? String(req.body.narrator || '').trim().slice(0, 250) : existing.narrator || '';
     const genre = String(req.body?.genre ?? existing.genre).trim() || 'Uncategorized';
     const series =
       req.body?.series !== undefined ? String(req.body.series || '').trim().slice(0, 200) : existing.series || '';
@@ -563,8 +694,8 @@ async function startServer() {
     const description = String(req.body?.description ?? existing.description).trim();
 
     await dbRun(
-      'UPDATE books SET title = ?, author = ?, genre = ?, series = ?, series_index = ?, published_year = ?, isbn = ?, description = ? WHERE id = ?',
-      [title, author, genre, series, seriesIndex, publishedYear, isbn, description, id]
+      'UPDATE books SET title = ?, author = ?, narrator = ?, genre = ?, series = ?, series_index = ?, published_year = ?, isbn = ?, description = ? WHERE id = ?',
+      [title, author, narrator, genre, series, seriesIndex, publishedYear, isbn, description, id]
     );
     const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
     res.json({ book: updated ? serializeBook(updated) : null });
@@ -585,9 +716,11 @@ async function startServer() {
     const { metadata, enriched } = await enrichMetadataOnline({
       title: existing.title,
       author: existing.author,
+      narrator: existing.narrator || '',
       genre: existing.genre,
       series: existing.series || '',
       seriesIndex: existing.series_index ?? null,
+      durationSeconds: Number(existing.duration_seconds || 0),
       description: existing.description,
       language: existing.language,
       isbn: existing.isbn,
@@ -700,83 +833,92 @@ async function startServer() {
       return;
     }
 
-    const original = req.file.originalname || 'upload.epub';
-    const ext = path.extname(original).toLowerCase();
-    if (ext !== '.epub' && ext !== '.pdf') {
-      res.status(400).json({ error: 'Only .epub and .pdf files are supported.' });
-      return;
-    }
-
-    const target = req.body?.target === 'inbox' ? 'inbox' : 'catalogue';
-    const baseName = path.basename(original, ext);
-    const filename = sanitizeFilename(baseName, ext);
-
-    if (target === 'inbox') {
-      const inboxDest = path.resolve(config.watchDir, filename);
-      if (!isPathInside(config.watchDir, inboxDest)) {
-        res.status(400).json({ error: 'Invalid target path' });
+    const uploadedTempPath = req.file.path;
+    try {
+      const original = req.file.originalname || 'upload.epub';
+      const ext = path.extname(original).toLowerCase();
+      const format = getFormatFromExtension(ext);
+      if (!format) {
+        res.status(400).json({
+          error: `Unsupported file type. Supported formats: ${SUPPORTED_BOOK_EXTENSIONS.join(', ')}`,
+        });
         return;
       }
-      fs.writeFileSync(inboxDest, req.file.buffer);
-      res.status(201).json({
-        target: 'inbox',
+
+      const target = req.body?.target === 'inbox' ? 'inbox' : 'catalogue';
+      const baseName = path.basename(original, ext);
+      const filename = sanitizeFilename(baseName, ext);
+
+      if (target === 'inbox') {
+        const inboxDest = path.resolve(config.watchDir, filename);
+        if (!isPathInside(config.watchDir, inboxDest)) {
+          res.status(400).json({ error: 'Invalid target path' });
+          return;
+        }
+        moveUploadedTempFile(uploadedTempPath, inboxDest);
+        res.status(201).json({
+          target: 'inbox',
+          filename,
+          message: 'Uploaded to watch inbox. Run a directory scan or wait for the scheduled scanner.',
+        });
+        return;
+      }
+
+      logInfo('upload', `Processing uploaded ${format.toUpperCase()} "${original}" (${(req.file.size / 1024).toFixed(1)} KB)...`);
+
+      const localMeta =
+        format === 'pdf'
+          ? await extractLocalPdfMetadata(uploadedTempPath)
+          : isAudiobookFormat(format)
+            ? await extractLocalAudioMetadata(uploadedTempPath)
+            : await extractLocalEpubMetadata(uploadedTempPath);
+      const { metadata, enriched } = await enrichMetadataOnline(localMeta);
+
+      const catDest = resolveCatalogueDestination({
+        genre: metadata.genre,
+        author: metadata.author,
         filename,
-        message: 'Uploaded to watch inbox. Run a directory scan or wait for the scheduled scanner.',
       });
-      return;
+      moveUploadedTempFile(uploadedTempPath, catDest);
+      logInfo('upload', `Stored "${metadata.title}" at ${path.relative(config.libraryDir, catDest)}`);
+
+      const inserted = await dbRun(
+        `INSERT INTO books (
+          title, author, narrator, genre, series, series_index, duration_seconds, description, language, isbn, published_year,
+          format, filename, file_path, file_size, cover_path, source, metadata_enriched
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          metadata.title,
+          metadata.author,
+          metadata.narrator || '',
+          metadata.genre,
+          metadata.series || '',
+          metadata.seriesIndex ?? null,
+          metadata.durationSeconds || 0,
+          metadata.description,
+          metadata.language,
+          metadata.isbn,
+          metadata.publishedYear,
+          format,
+          filename,
+          catDest,
+          req.file.size,
+          metadata.coverPath,
+          'upload',
+          enriched ? 1 : 0,
+        ]
+      );
+
+      const created = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [inserted.insertId]);
+      res.status(201).json({
+        target: 'catalogue',
+        book: created ? serializeBook(created) : null,
+      });
+    } finally {
+      if (uploadedTempPath && fs.existsSync(uploadedTempPath)) {
+        fs.unlinkSync(uploadedTempPath);
+      }
     }
-
-    const tempPath = path.resolve(config.libraryDir, `.tmp-${filename}`);
-    if (!isPathInside(config.libraryDir, tempPath)) {
-      res.status(400).json({ error: 'Invalid target path' });
-      return;
-    }
-    logInfo('upload', `Processing uploaded file "${original}" (${(req.file.size / 1024).toFixed(1)} KB)...`);
-    fs.writeFileSync(tempPath, req.file.buffer);
-
-    const format = ext === '.pdf' ? 'pdf' : 'epub';
-    const localMeta =
-      format === 'pdf' ? await extractLocalPdfMetadata(tempPath) : await extractLocalEpubMetadata(tempPath);
-    const { metadata, enriched } = await enrichMetadataOnline(localMeta);
-
-    const catDest = resolveCatalogueDestination({
-      genre: metadata.genre,
-      author: metadata.author,
-      filename,
-    });
-    fs.renameSync(tempPath, catDest);
-    logInfo('upload', `Stored "${metadata.title}" at ${path.relative(config.libraryDir, catDest)}`);
-
-    const inserted = await dbRun(
-      `INSERT INTO books (
-        title, author, genre, series, series_index, description, language, isbn, published_year,
-        format, filename, file_path, file_size, cover_path, source, metadata_enriched
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        metadata.title,
-        metadata.author,
-        metadata.genre,
-        metadata.series || '',
-        metadata.seriesIndex ?? null,
-        metadata.description,
-        metadata.language,
-        metadata.isbn,
-        metadata.publishedYear,
-        format,
-        filename,
-        catDest,
-        req.file.size,
-        metadata.coverPath,
-        'upload',
-        enriched ? 1 : 0,
-      ]
-    );
-
-    const created = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [inserted.insertId]);
-    res.status(201).json({
-      target: 'catalogue',
-      book: created ? serializeBook(created) : null,
-    });
   });
 
   // Drop a valid sample EPUB into the inbox folder for immediate scanner testing
@@ -874,11 +1016,13 @@ async function startServer() {
 
   adminRouter.get('/internet/search', async (req, res) => {
     const q = String(req.query.q || '').trim();
+    const rawMedia = String(req.query.mediaType || 'all').toLowerCase();
+    const mediaType = rawMedia === 'ebook' || rawMedia === 'audio' ? rawMedia : 'all';
     if (!q) {
       res.json({ results: [] });
       return;
     }
-    const results = await searchFreeInternetBooks(q);
+    const results = await searchFreeInternetBooks(q, mediaType);
     res.json({ results });
   });
 

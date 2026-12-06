@@ -93,6 +93,53 @@ export function verifySessionToken(token: string): TokenPayload | null {
   }
 }
 
+interface StreamTicketPayload {
+  uid: number;
+  bid: number;
+  exp: number;
+}
+
+export function createStreamTicket(userId: number, bookId: number): string {
+  const payload: StreamTicketPayload = {
+    uid: userId,
+    bid: bookId,
+    exp: Date.now() + 1000 * 60 * 60 * 12, // 12 hours
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', config.sessionSecret)
+    .update(`stream:${encoded}`)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyStreamTicket(ticket: string, bookId: number): number | null {
+  const parts = ticket.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', config.sessionSecret)
+    .update(`stream:${encoded}`)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as StreamTicketPayload;
+    if (!payload || payload.bid !== bookId || typeof payload.uid !== 'number' || Date.now() > payload.exp) {
+      return null;
+    }
+    return payload.uid;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveUserFromBasicAuth(authHeader: string): Promise<AuthUser | null> {
   if (!authHeader.startsWith('Basic ')) return null;
   try {
