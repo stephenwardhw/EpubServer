@@ -289,9 +289,9 @@ export function PublicLibrary({
         {/* Full-Width Search & Filter Ribbon */}
         <section
           id="catalog-shelf"
-          className="border-y border-stone-200 dark:border-stone-800 py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+          className="border-y border-stone-200 dark:border-stone-800 py-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4"
         >
-          <div className="relative flex-1 max-w-xl">
+          <div className="relative w-full xl:w-auto xl:flex-1 xl:min-w-[300px] xl:max-w-xl">
             <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
@@ -299,17 +299,17 @@ export function PublicLibrary({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search local collection by title, author, genre, or series..."
               aria-label="Search books by title, author, genre, or series"
-              className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+              className="w-full min-w-[200px] pl-10 pr-4 py-2.5 text-sm rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
             {/* Series select */}
             <select
               value={selectedSeries}
               onChange={(e) => setSelectedSeries(e.target.value)}
               aria-label="Filter by series"
-              className="px-3 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412] cursor-pointer"
+              className="max-w-[11rem] truncate px-3 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412] cursor-pointer"
             >
               <option value="all">All Series ({seriesFacets.length})</option>
               {seriesFacets.map((s) => (
@@ -324,7 +324,7 @@ export function PublicLibrary({
               value={selectedAuthor}
               onChange={(e) => setSelectedAuthor(e.target.value)}
               aria-label="Filter by author"
-              className="px-3 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412] cursor-pointer"
+              className="max-w-[11rem] truncate px-3 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412] cursor-pointer"
             >
               <option value="all">All Authors ({authors.length})</option>
               {authors.map((a) => (

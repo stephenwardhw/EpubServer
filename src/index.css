@@ -39,3 +39,135 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(120, 113, 108, 0.48);
 }
+
+/* Apple Books-inspired 3D page curl animation */
+.reader-page-stage {
+  perspective: 2000px;
+  transform-style: preserve-3d;
+}
+
+@keyframes applePageCurlNext {
+  0% {
+    transform: rotateY(0deg) translateZ(2px) skewY(0deg);
+    opacity: 0.96;
+  }
+  35% {
+    transform: rotateY(-38deg) translateZ(20px) skewY(-1.5deg);
+    opacity: 0.98;
+  }
+  75% {
+    transform: rotateY(-88deg) translateZ(10px) skewY(-2deg);
+    opacity: 0.65;
+  }
+  100% {
+    transform: rotateY(-112deg) translateZ(0px) skewY(0deg);
+    opacity: 0;
+  }
+}
+
+@keyframes applePageCurlPrev {
+  0% {
+    transform: rotateY(-108deg) translateZ(0px) skewY(0deg);
+    opacity: 0.25;
+  }
+  45% {
+    transform: rotateY(-42deg) translateZ(20px) skewY(1.5deg);
+    opacity: 0.96;
+  }
+  82% {
+    transform: rotateY(-8deg) translateZ(4px) skewY(0.5deg);
+    opacity: 0.85;
+  }
+  100% {
+    transform: rotateY(0deg) translateZ(0px) skewY(0deg);
+    opacity: 0;
+  }
+}
+
+@keyframes appleUnderlayRevealNext {
+  0% {
+    opacity: 0.35;
+    transform: translateX(10px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes appleUnderlayRevealPrev {
+  0% {
+    opacity: 0.35;
+    transform: translateX(-10px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes appleCastShadowNext {
+  0% {
+    opacity: 0.28;
+    transform: translateX(0%);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes appleCastShadowPrev {
+  0% {
+    opacity: 0.28;
+    transform: translateX(-100%);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(0%);
+  }
+}
+
+.animate-apple-curl-next {
+  transform-origin: left center;
+  animation: applePageCurlNext 420ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-apple-curl-prev {
+  transform-origin: left center;
+  animation: applePageCurlPrev 420ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-apple-underlay-next {
+  animation: appleUnderlayRevealNext 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-apple-underlay-prev {
+  animation: appleUnderlayRevealPrev 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-apple-shadow-next {
+  animation: appleCastShadowNext 420ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-apple-shadow-prev {
+  animation: appleCastShadowPrev 420ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-apple-curl-next,
+  .animate-apple-curl-prev,
+  .animate-apple-underlay-next,
+  .animate-apple-underlay-prev,
+  .animate-apple-shadow-next,
+  .animate-apple-shadow-prev {
+    animation: none !important;
+  }
+}
+
