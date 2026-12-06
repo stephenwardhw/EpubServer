@@ -84,6 +84,7 @@ export const config = {
     host: (process.env.SMTP_HOST || '').trim(),
     port: Number(process.env.SMTP_PORT || 587) || 587,
     secure: process.env.SMTP_SECURE === 'true',
+    tlsRejectUnauthorized: process.env.SMTP_TLS_REJECT_UNAUTHORIZED !== 'false',
     user: (process.env.SMTP_USER || '').trim(),
     password: process.env.SMTP_PASSWORD || '',
     from: (process.env.SMTP_FROM || '').trim() || 'Folio Book Server <noreply@example.com>',

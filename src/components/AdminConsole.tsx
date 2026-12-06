@@ -2083,7 +2083,10 @@ export function AdminConsole({
                 </div>
                 <div>
                   <dt className="text-stone-400">Transport Security</dt>
-                  <dd className="font-mono">{overview.smtp.secure ? 'TLS / SMTPS (465)' : 'STARTTLS / Plain'}</dd>
+                  <dd className="font-mono">
+                    {overview.smtp.secure ? 'TLS / SMTPS (465)' : 'STARTTLS / Plain'}
+                    {overview.smtp.tlsRejectUnauthorized === false ? ' · Cert check off' : ''}
+                  </dd>
                 </div>
                 <div>
                   <dt className="text-stone-400">SMTP User</dt>

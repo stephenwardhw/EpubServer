@@ -21,6 +21,7 @@ export function getSmtpPublicStatus() {
     host: config.smtp.host,
     port: config.smtp.port,
     secure: config.smtp.secure,
+    tlsRejectUnauthorized: config.smtp.tlsRejectUnauthorized,
     user: config.smtp.user,
     from: config.smtp.from,
   };
@@ -35,6 +36,7 @@ function createTransporter() {
     host: config.smtp.host,
     port: config.smtp.port,
     secure: config.smtp.secure,
+    ...(config.smtp.tlsRejectUnauthorized ? {} : { tls: { rejectUnauthorized: false } }),
     ...(config.smtp.user
       ? {
           auth: {

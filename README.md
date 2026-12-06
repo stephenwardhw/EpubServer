@@ -76,6 +76,7 @@ Key settings in `.env`:
 | `PUBLIC_CATALOG_OPEN` | `true` | `true` lets guests browse the shelf; `false` requires sign-in for all catalog access. |
 | `PRIVATE_SERVER` | `false` | `true` disables public self-registration; admins create all user accounts manually. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | `""`, `587`, `false` | Outbound SMTP settings for Reader email verification (and admin SMTP test). |
+| `SMTP_TLS_REJECT_UNAUTHORIZED` | `"true"` | Set `"false"` to skip TLS certificate/hostname matching (useful for local `127.0.0.1` or self-signed SMTP servers). |
 | `SESSION_SECRET` | *(random at boot)* | Secret used to sign short-lived stream/download tickets (`>= 16` chars recommended in production so tickets survive restarts). |
 
 > **SQLite vs MySQL Note:** `.env.example` defaults `DB_CLIENT="mysql"`. If you want to use embedded SQLite without installing MySQL, set `DB_CLIENT="sqlite"` in `.env`.

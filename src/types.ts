@@ -159,6 +159,7 @@ export interface AdminOverview {
     host: string;
     port: number;
     secure: boolean;
+    tlsRejectUnauthorized?: boolean;
     user: string;
     from: string;
   };
