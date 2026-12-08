@@ -341,8 +341,8 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           const rect = e.currentTarget.getBoundingClientRect();
           if (rect.width <= 0) return;
           const relX = (e.clientX - rect.left) / rect.width;
-          if (relX < 0.45) goToPage('prev');
-          else if (relX > 0.55) goToPage('next');
+          if (relX < 0.5) goToPage('prev');
+          else goToPage('next');
         }}
         className="flex-1 min-h-0 min-w-0 overflow-auto overscroll-contain flex p-2 sm:p-6 select-none"
       >
@@ -369,8 +369,8 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
               const rect = e.currentTarget.getBoundingClientRect();
               if (rect.width <= 0) return;
               const relX = (e.clientX - rect.left) / rect.width;
-              if (relX < 0.45) goToPage('prev');
-              else if (relX > 0.55) goToPage('next');
+              if (relX < 0.5) goToPage('prev');
+              else goToPage('next');
             }}
             className="relative m-auto shrink-0 reader-page-stage shadow-2xl cursor-pointer"
             title="Click left side for previous page, right side for next page"

@@ -210,6 +210,7 @@ function applyTypographyToDocument(doc: Document, settings: ReaderTypographySett
     html, body {
       font-size: ${settings.fontSize}px !important;
       line-height: ${lineHeightStr} !important;
+      -webkit-touch-callout: none !important;
       ${fontCss ? `font-family: ${fontCss} !important;` : ''}
     }
     ${fontCss ? `p, div, span, li, blockquote, dd, dt, td, th, em, strong, a { font-family: ${fontCss} !important; }` : ''}
@@ -224,6 +225,119 @@ function applyTypographyToDocument(doc: Document, settings: ReaderTypographySett
       margin-top: 0 !important;
     }
   `;
+}
+
+const WORD_CHAR_RE = /[\p{L}\p{N}’'-]/u;
+const EDGE_PUNCT_RE = /^[’'-]+|[’'-]+$/g;
+
+function selectWordAtPoint(
+  doc: Document,
+  win: Window,
+  clientX: number,
+  clientY: number
+): { word: string; rect: DOMRect } | null {
+  type CaretDoc = Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+  };
+  const caretDoc = doc as CaretDoc;
+  let node: Node | null = null;
+  let offset = 0;
+
+  if (typeof caretDoc.caretPositionFromPoint === 'function') {
+    const pos = caretDoc.caretPositionFromPoint(clientX, clientY);
+    if (pos) {
+      node = pos.offsetNode;
+      offset = pos.offset;
+    }
+  } else if (typeof caretDoc.caretRangeFromPoint === 'function') {
+    const range = caretDoc.caretRangeFromPoint(clientX, clientY);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  }
+
+  if (!node) return null;
+
+  if (node.nodeType !== Node.TEXT_NODE) {
+    // Try finding a child text node whose bounding box contains the press point
+    let foundText: Text | null = null;
+    const walker = doc.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    let current = walker.nextNode() as Text | null;
+    while (current) {
+      if ((current.textContent || '').trim().length > 0) {
+        const r = doc.createRange();
+        r.selectNodeContents(current);
+        const box = r.getBoundingClientRect();
+        if (
+          clientX >= box.left - 14 &&
+          clientX <= box.right + 14 &&
+          clientY >= box.top - 14 &&
+          clientY <= box.bottom + 14
+        ) {
+          foundText = current;
+          break;
+        }
+      }
+      current = walker.nextNode() as Text | null;
+    }
+    if (!foundText) return null;
+    node = foundText;
+    offset = 0;
+  }
+
+  const text = node.textContent || '';
+  if (!text) return null;
+
+  let idx = Math.max(0, Math.min(offset, text.length - 1));
+  if (!WORD_CHAR_RE.test(text[idx])) {
+    if (idx > 0 && WORD_CHAR_RE.test(text[idx - 1])) {
+      idx -= 1;
+    } else if (idx + 1 < text.length && WORD_CHAR_RE.test(text[idx + 1])) {
+      idx += 1;
+    } else {
+      return null;
+    }
+  }
+
+  let start = idx;
+  let end = idx + 1;
+  while (start > 0 && WORD_CHAR_RE.test(text[start - 1])) start -= 1;
+  while (end < text.length && WORD_CHAR_RE.test(text[end])) end += 1;
+
+  const rawSlice = text.slice(start, end);
+  const leadingTrim = rawSlice.match(/^[’'-]+/)?.[0].length || 0;
+  const trailingTrim = rawSlice.match(/[’'-]+$/)?.[0].length || 0;
+  start += leadingTrim;
+  end -= trailingTrim;
+  if (start >= end) return null;
+
+  const wordRange = doc.createRange();
+  wordRange.setStart(node, start);
+  wordRange.setEnd(node, end);
+
+  const wordRect = wordRange.getBoundingClientRect();
+  const HIT_TOLERANCE = 16;
+  if (
+    clientX < wordRect.left - HIT_TOLERANCE ||
+    clientX > wordRect.right + HIT_TOLERANCE ||
+    clientY < wordRect.top - HIT_TOLERANCE ||
+    clientY > wordRect.bottom + HIT_TOLERANCE
+  ) {
+    return null;
+  }
+
+  const word = extractLookupWord(wordRange.toString().replace(EDGE_PUNCT_RE, ''));
+  if (!word) return null;
+
+  const sel = win.getSelection?.();
+  if (sel) {
+    sel.removeAllRanges();
+    sel.addRange(wordRange);
+  }
+
+  return { word, rect: wordRect };
 }
 
 function extractLookupWord(raw: string): string | null {
@@ -332,6 +446,8 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   selectionMenuRef.current = selectionMenu;
   const lookupExpandedRef = useRef<boolean>(lookupExpanded);
   lookupExpandedRef.current = lookupExpanded;
+  const suppressClickUntilRef = useRef<number>(0);
+  const ignoreSelectionChangeUntilRef = useRef<number>(0);
 
   const dismissSelectionMenu = useCallback(() => {
     setSelectionMenu(null);
@@ -563,37 +679,136 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           body: { background: '#18181B', color: '#E4E4E7', padding: bodyPadding },
         });
 
-        // Apply latest typography & attach selection listeners inside every chapter iframe
+        // Apply latest typography & attach press/selection listeners inside every chapter iframe
         rendition.hooks.content.register((contents: { document: Document; window: Window }) => {
           if (!active) return;
           const doc = contents.document;
+          const win = contents.window;
           applyTypographyToDocument(doc, typographyRef.current);
 
           let selTimer: ReturnType<typeof setTimeout> | null = null;
           let touchTimer: ReturnType<typeof setTimeout> | null = null;
           let mouseTimer: ReturnType<typeof setTimeout> | null = null;
+          let pressTimer: ReturnType<typeof setTimeout> | null = null;
+          let pressActive = false;
+          let longPressTriggered = false;
+          let pressStartX = 0;
+          let pressStartY = 0;
+
+          const clearPress = () => {
+            if (pressTimer) {
+              clearTimeout(pressTimer);
+              pressTimer = null;
+            }
+            pressActive = false;
+          };
+
+          const handleLongPressFire = () => {
+            pressTimer = null;
+            if (!pressActive) return;
+            longPressTriggered = true;
+            pressActive = false;
+            suppressClickUntilRef.current = Date.now() + 850;
+            ignoreSelectionChangeUntilRef.current = Date.now() + 450;
+
+            const hit = selectWordAtPoint(doc, win, pressStartX, pressStartY);
+            if (!hit) return;
+
+            const viewerEl = viewerRef.current;
+            const frameEl = win?.frameElement as HTMLElement | null;
+            const baseRect = frameEl
+              ? frameEl.getBoundingClientRect()
+              : viewerEl?.getBoundingClientRect();
+            if (!baseRect) return;
+
+            const anchorX = baseRect.left + hit.rect.left + hit.rect.width / 2;
+            const anchorTop = baseRect.top + hit.rect.top;
+            const anchorBottom = baseRect.top + hit.rect.bottom;
+
+            setLookupExpanded(false);
+            setLookupLoading(false);
+            setLookupResult(null);
+            setLookupError('');
+            setCopiedWord(false);
+            setSelectionMenu({
+              word: hit.word,
+              anchorX,
+              anchorTop,
+              anchorBottom,
+            });
+          };
+
+          const onPointerDown = (e: PointerEvent) => {
+            if (!e.isPrimary) return;
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest?.('a, button, input, select, textarea, summary, [role="button"]')) {
+              return;
+            }
+            clearPress();
+            pressActive = true;
+            longPressTriggered = false;
+            pressStartX = e.clientX;
+            pressStartY = e.clientY;
+            pressTimer = setTimeout(handleLongPressFire, 420);
+          };
+
+          const onPointerMove = (e: PointerEvent) => {
+            if (!pressActive) return;
+            if (Math.hypot(e.clientX - pressStartX, e.clientY - pressStartY) > 12) {
+              clearPress();
+            }
+          };
+
+          const onPointerUpOrCancel = () => {
+            clearPress();
+          };
+
+          const onContextMenu = (e: MouseEvent) => {
+            if (longPressTriggered || Date.now() < suppressClickUntilRef.current) {
+              e.preventDefault();
+            }
+          };
 
           const onMouseUp = () => {
+            if (longPressTriggered || Date.now() < ignoreSelectionChangeUntilRef.current) return;
             if (mouseTimer) clearTimeout(mouseTimer);
             mouseTimer = setTimeout(() => inspectSelectionFromContents(contents), 25);
           };
           const onTouchEnd = () => {
+            clearPress();
+            if (longPressTriggered || Date.now() < ignoreSelectionChangeUntilRef.current) return;
             if (touchTimer) clearTimeout(touchTimer);
             touchTimer = setTimeout(() => inspectSelectionFromContents(contents), 140);
           };
           const onSelectionChange = () => {
+            if (Date.now() < ignoreSelectionChangeUntilRef.current) return;
             if (selTimer) clearTimeout(selTimer);
-            selTimer = setTimeout(() => inspectSelectionFromContents(contents), 220);
+            selTimer = setTimeout(() => {
+              if (Date.now() < ignoreSelectionChangeUntilRef.current) return;
+              inspectSelectionFromContents(contents);
+            }, 220);
           };
 
+          doc.addEventListener('pointerdown', onPointerDown);
+          doc.addEventListener('pointermove', onPointerMove);
+          doc.addEventListener('pointerup', onPointerUpOrCancel);
+          doc.addEventListener('pointercancel', onPointerUpOrCancel);
+          doc.addEventListener('contextmenu', onContextMenu);
           doc.addEventListener('mouseup', onMouseUp);
           doc.addEventListener('touchend', onTouchEnd);
           doc.addEventListener('selectionchange', onSelectionChange);
 
           cleanupContentListeners.push(() => {
+            clearPress();
             if (selTimer) clearTimeout(selTimer);
             if (touchTimer) clearTimeout(touchTimer);
             if (mouseTimer) clearTimeout(mouseTimer);
+            doc.removeEventListener('pointerdown', onPointerDown);
+            doc.removeEventListener('pointermove', onPointerMove);
+            doc.removeEventListener('pointerup', onPointerUpOrCancel);
+            doc.removeEventListener('pointercancel', onPointerUpOrCancel);
+            doc.removeEventListener('contextmenu', onContextMenu);
             doc.removeEventListener('mouseup', onMouseUp);
             doc.removeEventListener('touchend', onTouchEnd);
             doc.removeEventListener('selectionchange', onSelectionChange);
@@ -640,11 +855,18 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           }
         });
 
-        // Click left/right side inside the EPUB iframe to turn pages without blocking links or text selection
+        // Short press on left/right side inside the EPUB iframe turns pages without blocking links or long-press word lookup
         rendition.on('click', (event: MouseEvent, contents?: { window?: Window }) => {
+          if (Date.now() < suppressClickUntilRef.current) return;
+
           const win = contents?.window;
           const sel = win?.getSelection?.();
-          if (sel && !sel.isCollapsed && String(sel).trim().length > 0) return;
+          if (sel && !sel.isCollapsed && String(sel).trim().length > 0) {
+            if (selectionMenuRef.current) {
+              dismissSelectionMenu();
+            }
+            return;
+          }
 
           if (selectionMenuRef.current) {
             dismissSelectionMenu();
@@ -667,9 +889,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             : viewerRect.left + (event.clientX % viewerRect.width);
           const relX = (clientXInParent - viewerRect.left) / viewerRect.width;
 
-          if (relX < 0.45) {
+          if (relX < 0.5) {
             turnPageRef.current('prev');
-          } else if (relX > 0.55) {
+          } else {
             turnPageRef.current('next');
           }
         });
@@ -1509,6 +1731,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         <div
           onClick={(e) => {
             if (loading || error) return;
+            if (Date.now() < suppressClickUntilRef.current) return;
             if (selectionMenu) {
               dismissSelectionMenu();
               return;
@@ -1516,8 +1739,8 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             const rect = e.currentTarget.getBoundingClientRect();
             if (rect.width <= 0) return;
             const relX = (e.clientX - rect.left) / rect.width;
-            if (relX < 0.45) turnPage('prev');
-            else if (relX > 0.55) turnPage('next');
+            if (relX < 0.5) turnPage('prev');
+            else turnPage('next');
           }}
           className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative px-1.5 py-1.5 sm:px-4 sm:py-3 md:px-10 md:py-4 select-none"
         >
