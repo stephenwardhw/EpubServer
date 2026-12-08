@@ -377,6 +377,16 @@ export async function updateAdminBook(
   });
 }
 
+export async function batchUpdateBooksGenre(
+  bookIds: number[],
+  genre: string
+): Promise<{ ok: boolean; genre: string; updatedCount: number }> {
+  return apiRequest('/api/admin/books/batch-genre', {
+    method: 'PATCH',
+    body: JSON.stringify({ bookIds, genre }),
+  });
+}
+
 export async function enrichAdminBook(id: number): Promise<{ enriched: boolean; book: Book }> {
   return apiRequest(`/api/admin/books/${id}/enrich`, {
     method: 'POST',

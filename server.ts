@@ -1082,6 +1082,38 @@ async function startServer() {
     res.json({ books: books.map((b) => serializeBook(b, progressMap.get(b.id))) });
   });
 
+  adminRouter.patch('/books/batch-genre', async (req, res) => {
+    const rawIds: unknown[] = Array.isArray(req.body?.bookIds) ? req.body.bookIds : [];
+    const ids = Array.from(
+      new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))
+    );
+    const genre = String(req.body?.genre || '').trim().slice(0, 120);
+
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Select at least one book to update.' });
+      return;
+    }
+    if (!genre) {
+      res.status(400).json({ error: 'Provide a non-empty genre name.' });
+      return;
+    }
+
+    const placeholders = ids.map(() => '?').join(',');
+    const countRow = await dbGet<{ count: number }>(
+      `SELECT COUNT(*) as count FROM books WHERE id IN (${placeholders})`,
+      ids
+    );
+    const updatedCount = Number(countRow?.count || 0);
+    if (updatedCount === 0) {
+      res.status(404).json({ error: 'None of the selected books were found.' });
+      return;
+    }
+
+    await dbRun(`UPDATE books SET genre = ? WHERE id IN (${placeholders})`, [genre, ...ids]);
+    logInfo('catalogue', `Batch-updated genre to "${genre}" for ${updatedCount} book(s).`);
+    res.json({ ok: true, genre, updatedCount });
+  });
+
   adminRouter.patch('/books/:id', async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {

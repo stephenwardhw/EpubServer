@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  batchUpdateBooksGenre,
   createAdminUser,
   deleteAdminBook,
   deleteAdminUser,
@@ -111,6 +112,27 @@ function formatWatcherTime(iso: string | null): string {
   return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+function parseAddedDate(raw: string | undefined): Date | null {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed;
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatAddedDate(raw: string | undefined): string {
+  const d = parseAddedDate(raw);
+  if (!d) return '—';
+  return d.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
 export function AdminConsole({
   user,
   hasAdmin,
@@ -147,6 +169,15 @@ export function AdminConsole({
   const [inlineGenreEditingBookId, setInlineGenreEditingBookId] = useState<number | null>(null);
   const [inlineGenreDraft, setInlineGenreDraft] = useState('');
   const [savingGenreBookId, setSavingGenreBookId] = useState<number | null>(null);
+
+  // Batch selection & batch genre update
+  const [selectedBookIds, setSelectedBookIds] = useState<number[]>([]);
+  const [batchGenreChoice, setBatchGenreChoice] = useState('');
+  const [batchCustomGenre, setBatchCustomGenre] = useState('');
+  const [applyingBatchGenre, setApplyingBatchGenre] = useState(false);
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const lastCheckedBookIdRef = useRef<number | null>(null);
+  const shiftHeldRef = useRef(false);
 
   // Series management
   const [detectingSeries, setDetectingSeries] = useState(false);
@@ -256,6 +287,20 @@ export function AdminConsole({
       .then((res) => setBooks(res.books))
       .catch(() => {});
   }, [refreshSignal, user]);
+
+  useEffect(() => {
+    const validIds = new Set(books.map((b) => b.id));
+    setSelectedBookIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [books]);
+
+  useEffect(() => {
+    const el = selectAllCheckboxRef.current;
+    if (!el) return;
+    el.indeterminate = selectedBookIds.length > 0 && selectedBookIds.length < books.length;
+  }, [selectedBookIds.length, books.length]);
 
   useEffect(() => {
     if (section === 'duplicates' && user?.role === 'admin') {
@@ -441,6 +486,73 @@ export function AdminConsole({
       setError(err instanceof Error ? err.message : 'Failed to update genre');
     } finally {
       setSavingGenreBookId(null);
+    }
+  };
+
+  const handleToggleSelectBook = (bookId: number) => {
+    const shiftHeld = shiftHeldRef.current;
+    shiftHeldRef.current = false;
+    const anchorId = lastCheckedBookIdRef.current;
+
+    if (shiftHeld && anchorId !== null && anchorId !== bookId) {
+      const anchorIdx = books.findIndex((b) => b.id === anchorId);
+      const targetIdx = books.findIndex((b) => b.id === bookId);
+      if (anchorIdx !== -1 && targetIdx !== -1) {
+        const [start, end] = anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+        const rangeIds = books.slice(start, end + 1).map((b) => b.id);
+        const shouldSelect = !selectedBookIds.includes(bookId);
+        setSelectedBookIds((prev) => {
+          const next = new Set(prev);
+          for (const id of rangeIds) {
+            if (shouldSelect) next.add(id);
+            else next.delete(id);
+          }
+          return Array.from(next);
+        });
+        lastCheckedBookIdRef.current = bookId;
+        return;
+      }
+    }
+
+    setSelectedBookIds((prev) =>
+      prev.includes(bookId) ? prev.filter((id) => id !== bookId) : [...prev, bookId]
+    );
+    lastCheckedBookIdRef.current = bookId;
+  };
+
+  const handleToggleSelectAll = () => {
+    if (books.length === 0) return;
+    if (selectedBookIds.length === books.length) {
+      setSelectedBookIds([]);
+    } else {
+      setSelectedBookIds(books.map((b) => b.id));
+    }
+  };
+
+  const handleApplyBatchGenre = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    if (selectedBookIds.length === 0) return;
+    const targetGenre = (batchGenreChoice === '__new__' ? batchCustomGenre : batchGenreChoice).trim();
+    if (!targetGenre) {
+      setError('Choose or enter a genre to apply to the selected books.');
+      return;
+    }
+
+    setApplyingBatchGenre(true);
+    setError('');
+    try {
+      const idSet = new Set(selectedBookIds);
+      const res = await batchUpdateBooksGenre(selectedBookIds, targetGenre);
+      setBooks((prev) => prev.map((b) => (idSet.has(b.id) ? { ...b, genre: res.genre } : b)));
+      setSelectedBookIds([]);
+      setBatchGenreChoice('');
+      setBatchCustomGenre('');
+      showNotice(`Reassigned ${res.updatedCount} book(s) to genre "${res.genre}".`);
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update genres in batch');
+    } finally {
+      setApplyingBatchGenre(false);
     }
   };
 
@@ -965,23 +1077,139 @@ export function AdminConsole({
               </div>
             </div>
 
+            {selectedBookIds.length > 0 && (
+              <form
+                onSubmit={handleApplyBatchGenre}
+                className="bg-[#9A3412]/5 dark:bg-[#9A3412]/15 border border-[#9A3412]/30 dark:border-[#9A3412]/40 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2.5 text-xs">
+                  <span className="font-mono font-semibold px-2 py-0.5 rounded bg-[#9A3412] text-white tabular-nums">
+                    {selectedBookIds.length}
+                  </span>
+                  <span className="font-medium text-[#1C1917] dark:text-[#F5F2EB]">
+                    {selectedBookIds.length === 1 ? 'book selected' : 'books selected'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label htmlFor="batch-genre-select" className="text-stone-600 dark:text-stone-300 font-medium">
+                    Change genre to:
+                  </label>
+                  <select
+                    id="batch-genre-select"
+                    value={batchGenreChoice}
+                    disabled={applyingBatchGenre}
+                    onChange={(e) => {
+                      setBatchGenreChoice(e.target.value);
+                      if (e.target.value !== '__new__') {
+                        setBatchCustomGenre('');
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+                  >
+                    <option value="">Select genre…</option>
+                    {existingGenres.map((genreOption) => (
+                      <option key={genreOption} value={genreOption}>
+                        {genreOption}
+                      </option>
+                    ))}
+                    <option value="__new__">+ New genre…</option>
+                  </select>
+
+                  {batchGenreChoice === '__new__' && (
+                    <input
+                      type="text"
+                      list="existing-genres-list"
+                      autoFocus
+                      disabled={applyingBatchGenre}
+                      value={batchCustomGenre}
+                      onChange={(e) => setBatchCustomGenre(e.target.value)}
+                      placeholder="New genre name..."
+                      aria-label="New genre name for selected books"
+                      className="w-44 px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+                    />
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={
+                      applyingBatchGenre ||
+                      !(batchGenreChoice === '__new__' ? batchCustomGenre.trim() : batchGenreChoice.trim())
+                    }
+                    className="px-3.5 py-1.5 font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {applyingBatchGenre ? 'Updating...' : 'Apply Genre'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={applyingBatchGenre}
+                    onClick={() => {
+                      setSelectedBookIds([]);
+                      setBatchGenreChoice('');
+                      setBatchCustomGenre('');
+                    }}
+                    className="px-3 py-1.5 font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </form>
+            )}
+
             <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-stone-200 dark:border-stone-800 text-stone-500 bg-stone-50 dark:bg-stone-900/50">
                     <tr>
+                      <th className="py-3 pl-4 pr-2 w-9">
+                        <input
+                          ref={selectAllCheckboxRef}
+                          type="checkbox"
+                          checked={books.length > 0 && selectedBookIds.length === books.length}
+                          disabled={books.length === 0 || applyingBatchGenre}
+                          onChange={handleToggleSelectAll}
+                          aria-label="Select all books in catalogue"
+                          className="w-3.5 h-3.5 rounded border-stone-300 dark:border-stone-600 accent-[#9A3412] cursor-pointer align-middle"
+                        />
+                      </th>
                       <th className="py-3 px-4 font-medium">Title</th>
                       <th className="py-3 px-4 font-medium">Author</th>
                       <th className="py-3 px-4 font-medium">Series</th>
                       <th className="py-3 px-4 font-medium">Genre</th>
                       <th className="py-3 px-4 font-medium">Format</th>
+                      <th className="py-3 px-4 font-medium whitespace-nowrap">Added</th>
                       <th className="py-3 px-4 font-medium text-right">Size</th>
                       <th className="py-3 px-4 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-200 dark:divide-stone-800">
-                    {books.map((book) => (
-                      <tr key={book.id} className="hover:bg-stone-50/70 dark:hover:bg-stone-900/40">
+                    {books.map((book) => {
+                      const isSelected = selectedBookIds.includes(book.id);
+                      const parsedAdded = parseAddedDate(book.addedAt);
+                      return (
+                      <tr
+                        key={book.id}
+                        className={
+                          isSelected
+                            ? 'bg-[#9A3412]/5 dark:bg-[#9A3412]/10'
+                            : 'hover:bg-stone-50/70 dark:hover:bg-stone-900/40'
+                        }
+                      >
+                        <td className="py-3 pl-4 pr-2 w-9">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            disabled={applyingBatchGenre}
+                            onMouseDown={(e) => {
+                              shiftHeldRef.current = e.shiftKey;
+                            }}
+                            onChange={() => handleToggleSelectBook(book.id)}
+                            aria-label={`Select ${book.title}`}
+                            className="w-3.5 h-3.5 rounded border-stone-300 dark:border-stone-600 accent-[#9A3412] cursor-pointer align-middle"
+                          />
+                        </td>
                         <td className="py-3 px-4 font-medium text-stone-900 dark:text-stone-100 max-w-xs truncate">
                           <button
                             type="button"
@@ -1088,6 +1316,12 @@ export function AdminConsole({
                             </span>
                           )}
                         </td>
+                        <td
+                          className="py-3 px-4 text-stone-500 dark:text-stone-400 font-mono tabular-nums whitespace-nowrap"
+                          title={parsedAdded ? parsedAdded.toLocaleString() : undefined}
+                        >
+                          {formatAddedDate(book.addedAt)}
+                        </td>
                         <td className="py-3 px-4 font-mono tabular-nums text-right">
                           {formatBytes(book.fileSize)}
                         </td>
@@ -1137,7 +1371,8 @@ export function AdminConsole({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
