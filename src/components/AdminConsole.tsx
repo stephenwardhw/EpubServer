@@ -65,6 +65,7 @@ import type {
   UserRole,
   WatcherStatus,
 } from '../types';
+import { AdminPaginationBar, paginateItems, type AdminPageSizeOption } from './AdminPaginationBar';
 import { BookCover } from './BookCover';
 
 interface AdminConsoleProps {
@@ -193,6 +194,20 @@ export function AdminConsole({
   const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
   const lastCheckedBookIdRef = useRef<number | null>(null);
   const shiftHeldRef = useRef(false);
+
+  // List pagination state (default 25 items, selectable 25 / 50 / 100 / All)
+  const [cataloguePage, setCataloguePage] = useState(1);
+  const [cataloguePageSize, setCataloguePageSize] = useState<AdminPageSizeOption>(25);
+  const [seriesPage, setSeriesPage] = useState(1);
+  const [seriesPageSize, setSeriesPageSize] = useState<AdminPageSizeOption>(25);
+  const [dupPage, setDupPage] = useState(1);
+  const [dupPageSize, setDupPageSize] = useState<AdminPageSizeOption>(25);
+  const [netPage, setNetPage] = useState(1);
+  const [netPageSize, setNetPageSize] = useState<AdminPageSizeOption>(25);
+  const [scanLogsPage, setScanLogsPage] = useState(1);
+  const [scanLogsPageSize, setScanLogsPageSize] = useState<AdminPageSizeOption>(25);
+  const [usersPage, setUsersPage] = useState(1);
+  const [usersPageSize, setUsersPageSize] = useState<AdminPageSizeOption>(25);
 
   // Series management
   const [detectingSeries, setDetectingSeries] = useState(false);
@@ -506,6 +521,7 @@ export function AdminConsole({
       const defaultDesc = key === 'addedAt' || key === 'fileSize';
       return { key, direction: defaultDesc ? 'desc' : 'asc' };
     });
+    setCataloguePage(1);
   };
 
   const handleToggleSelectBook = (bookId: number, visibleBooks: Book[]) => {
@@ -780,6 +796,7 @@ export function AdminConsole({
     try {
       const res = await searchInternetBooks(netQuery, netMediaType);
       setNetResults(res.results);
+      setNetPage(1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Internet search failed');
     } finally {
@@ -1018,16 +1035,24 @@ export function AdminConsole({
     }
   });
 
+  const cataloguePagination = paginateItems(displayedCatalogueBooks, cataloguePage, cataloguePageSize);
+  const pagedCatalogueBooks = cataloguePagination.pagedItems;
+  const seriesPagination = paginateItems(groupedSeries, seriesPage, seriesPageSize);
+  const dupPagination = paginateItems(dupGroups, dupPage, dupPageSize);
+  const netPagination = paginateItems(netResults, netPage, netPageSize);
+  const scanLogsPagination = paginateItems(overview?.scanLogs || [], scanLogsPage, scanLogsPageSize);
+  const usersPagination = paginateItems(usersList, usersPage, usersPageSize);
+
   const selectedBookIdSet = new Set(selectedBookIds);
-  const selectedVisibleCount = displayedCatalogueBooks.filter((b) => selectedBookIdSet.has(b.id)).length;
+  const selectedVisibleCount = pagedCatalogueBooks.filter((b) => selectedBookIdSet.has(b.id)).length;
   const allVisibleSelected =
-    displayedCatalogueBooks.length > 0 && selectedVisibleCount === displayedCatalogueBooks.length;
+    pagedCatalogueBooks.length > 0 && selectedVisibleCount === pagedCatalogueBooks.length;
 
   useEffect(() => {
     const el = selectAllCheckboxRef.current;
     if (!el) return;
-    el.indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < displayedCatalogueBooks.length;
-  }, [selectedVisibleCount, displayedCatalogueBooks.length]);
+    el.indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < pagedCatalogueBooks.length;
+  }, [selectedVisibleCount, pagedCatalogueBooks.length]);
 
   const booksById = new Map(books.map((b) => [b.id, b]));
 
@@ -1253,7 +1278,10 @@ export function AdminConsole({
                 <input
                   type="search"
                   value={catalogueSearch}
-                  onChange={(e) => setCatalogueSearch(e.target.value)}
+                  onChange={(e) => {
+                    setCatalogueSearch(e.target.value);
+                    setCataloguePage(1);
+                  }}
                   placeholder="Search catalogue by title, author, series, genre, format, or filename..."
                   aria-label="Search admin catalogue"
                   className="w-full pl-9 pr-8 py-1.5 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
@@ -1261,7 +1289,10 @@ export function AdminConsole({
                 {catalogueSearch && (
                   <button
                     type="button"
-                    onClick={() => setCatalogueSearch('')}
+                    onClick={() => {
+                      setCatalogueSearch('');
+                      setCataloguePage(1);
+                    }}
                     aria-label="Clear catalogue search"
                     className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
                   >
@@ -1271,7 +1302,7 @@ export function AdminConsole({
               </div>
               <div className="text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums whitespace-nowrap">
                 {trimmedCatalogueQuery
-                  ? `Showing ${displayedCatalogueBooks.length} of ${books.length} books`
+                  ? `${displayedCatalogueBooks.length} matching of ${books.length} books`
                   : `${books.length} ${books.length === 1 ? 'book' : 'books'}`}
               </div>
             </div>
@@ -1380,9 +1411,9 @@ export function AdminConsole({
                           ref={selectAllCheckboxRef}
                           type="checkbox"
                           checked={allVisibleSelected}
-                          disabled={displayedCatalogueBooks.length === 0 || applyingBatchGenre || applyingBatchSeries}
-                          onChange={() => handleToggleSelectAll(displayedCatalogueBooks)}
-                          aria-label="Select all visible books in catalogue"
+                          disabled={pagedCatalogueBooks.length === 0 || applyingBatchGenre || applyingBatchSeries}
+                          onChange={() => handleToggleSelectAll(pagedCatalogueBooks)}
+                          aria-label="Select all books on this page"
                           className="w-3.5 h-3.5 rounded border-stone-300 dark:border-stone-600 accent-[#9A3412] cursor-pointer align-middle"
                         />
                       </th>
@@ -1459,7 +1490,7 @@ export function AdminConsole({
                         </td>
                       </tr>
                     ) : (
-                      displayedCatalogueBooks.map((book) => {
+                      pagedCatalogueBooks.map((book) => {
                       const isSelected = selectedBookIdSet.has(book.id);
                       const parsedAdded = parseAddedDate(book.addedAt);
                       return (
@@ -1479,7 +1510,7 @@ export function AdminConsole({
                             onMouseDown={(e) => {
                               shiftHeldRef.current = e.shiftKey;
                             }}
-                            onChange={() => handleToggleSelectBook(book.id, displayedCatalogueBooks)}
+                            onChange={() => handleToggleSelectBook(book.id, pagedCatalogueBooks)}
                             aria-label={`Select ${book.title}`}
                             className="w-3.5 h-3.5 rounded border-stone-300 dark:border-stone-600 accent-[#9A3412] cursor-pointer align-middle"
                           />
@@ -1650,6 +1681,21 @@ export function AdminConsole({
                   </tbody>
                 </table>
               </div>
+              <AdminPaginationBar
+                totalItems={cataloguePagination.totalItems}
+                safePage={cataloguePagination.safePage}
+                totalPages={cataloguePagination.totalPages}
+                pageStartIndex={cataloguePagination.pageStartIndex}
+                pageEndIndex={cataloguePagination.pageEndIndex}
+                pageSize={cataloguePageSize}
+                itemLabel="books"
+                variant="embedded"
+                onPageChange={setCataloguePage}
+                onPageSizeChange={(size) => {
+                  setCataloguePageSize(size);
+                  setCataloguePage(1);
+                }}
+              />
             </div>
           </div>
         )}
@@ -1754,7 +1800,7 @@ export function AdminConsole({
               </div>
             ) : (
               <div className="space-y-4">
-                {groupedSeries.map((group) => (
+                {seriesPagination.pagedItems.map((group) => (
                   <div
                     key={group.name}
                     className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden"
@@ -1841,6 +1887,21 @@ export function AdminConsole({
                     </div>
                   </div>
                 ))}
+                <AdminPaginationBar
+                  totalItems={seriesPagination.totalItems}
+                  safePage={seriesPagination.safePage}
+                  totalPages={seriesPagination.totalPages}
+                  pageStartIndex={seriesPagination.pageStartIndex}
+                  pageEndIndex={seriesPagination.pageEndIndex}
+                  pageSize={seriesPageSize}
+                  itemLabel="series"
+                  variant="standalone"
+                  onPageChange={setSeriesPage}
+                  onPageSizeChange={(size) => {
+                    setSeriesPageSize(size);
+                    setSeriesPage(1);
+                  }}
+                />
               </div>
             )}
           </div>
@@ -1888,7 +1949,7 @@ export function AdminConsole({
               </div>
             ) : (
               <div className="space-y-5">
-                {dupGroups.map((group) => {
+                {dupPagination.pagedItems.map((group) => {
                   const keepId = dupSelectedKeep[group.groupKey] || group.suggestedKeepId;
                   const extrasCount = group.books.filter((b) => b.id !== keepId).length;
                   return (
@@ -1998,6 +2059,21 @@ export function AdminConsole({
                     </div>
                   );
                 })}
+                <AdminPaginationBar
+                  totalItems={dupPagination.totalItems}
+                  safePage={dupPagination.safePage}
+                  totalPages={dupPagination.totalPages}
+                  pageStartIndex={dupPagination.pageStartIndex}
+                  pageEndIndex={dupPagination.pageEndIndex}
+                  pageSize={dupPageSize}
+                  itemLabel="duplicate groups"
+                  variant="standalone"
+                  onPageChange={setDupPage}
+                  onPageSizeChange={(size) => {
+                    setDupPageSize(size);
+                    setDupPage(1);
+                  }}
+                />
               </div>
             )}
           </div>
@@ -2047,30 +2123,47 @@ export function AdminConsole({
             </div>
 
             {netResults.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {netResults.map((item) => (
-                  <div
-                    key={item.externalId}
-                    className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-4 flex items-start justify-between gap-4"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <p className="font-serif text-base font-medium truncate">{item.title}</p>
-                      <p className="text-xs text-stone-600 dark:text-stone-300 truncate">{item.author}</p>
-                      <p className="text-xs text-stone-400">
-                        {item.genre} · {item.format.toUpperCase()} · {item.source}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={downloadingExtId === item.externalId}
-                      onClick={() => handleInternetDownload(item)}
-                      className="px-3.5 py-2 text-xs font-medium rounded-lg bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {netPagination.pagedItems.map((item) => (
+                    <div
+                      key={item.externalId}
+                      className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-4 flex items-start justify-between gap-4"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      {downloadingExtId === item.externalId ? 'Downloading...' : 'Download'}
-                    </button>
-                  </div>
-                ))}
+                      <div className="space-y-1 min-w-0">
+                        <p className="font-serif text-base font-medium truncate">{item.title}</p>
+                        <p className="text-xs text-stone-600 dark:text-stone-300 truncate">{item.author}</p>
+                        <p className="text-xs text-stone-400">
+                          {item.genre} · {item.format.toUpperCase()} · {item.source}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={downloadingExtId === item.externalId}
+                        onClick={() => handleInternetDownload(item)}
+                        className="px-3.5 py-2 text-xs font-medium rounded-lg bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {downloadingExtId === item.externalId ? 'Downloading...' : 'Download'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <AdminPaginationBar
+                  totalItems={netPagination.totalItems}
+                  safePage={netPagination.safePage}
+                  totalPages={netPagination.totalPages}
+                  pageStartIndex={netPagination.pageStartIndex}
+                  pageEndIndex={netPagination.pageEndIndex}
+                  pageSize={netPageSize}
+                  itemLabel="results"
+                  variant="standalone"
+                  onPageChange={setNetPage}
+                  onPageSizeChange={(size) => {
+                    setNetPageSize(size);
+                    setNetPage(1);
+                  }}
+                />
               </div>
             )}
           </div>
@@ -2293,7 +2386,7 @@ export function AdminConsole({
                         </td>
                       </tr>
                     ) : (
-                      overview.scanLogs.map((log) => (
+                      scanLogsPagination.pagedItems.map((log) => (
                         <tr key={log.id}>
                           <td className="py-2.5 px-4 font-mono tabular-nums whitespace-nowrap">{log.finished_at}</td>
                           <td className="py-2.5 px-4 font-mono tabular-nums text-right">{log.files_found}</td>
@@ -2306,6 +2399,21 @@ export function AdminConsole({
                   </tbody>
                 </table>
               </div>
+              <AdminPaginationBar
+                totalItems={scanLogsPagination.totalItems}
+                safePage={scanLogsPagination.safePage}
+                totalPages={scanLogsPagination.totalPages}
+                pageStartIndex={scanLogsPagination.pageStartIndex}
+                pageEndIndex={scanLogsPagination.pageEndIndex}
+                pageSize={scanLogsPageSize}
+                itemLabel="scan logs"
+                variant="embedded"
+                onPageChange={setScanLogsPage}
+                onPageSizeChange={(size) => {
+                  setScanLogsPageSize(size);
+                  setScanLogsPage(1);
+                }}
+              />
             </div>
           </div>
         )}
@@ -2374,7 +2482,7 @@ export function AdminConsole({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-200 dark:divide-stone-800">
-                  {usersList.map((u) => (
+                  {usersPagination.pagedItems.map((u) => (
                     <tr key={u.id}>
                       <td className="py-3 px-4 font-medium">{u.username}</td>
                       <td className="py-3 px-4 text-stone-500">{u.email}</td>
@@ -2434,6 +2542,21 @@ export function AdminConsole({
                   ))}
                 </tbody>
               </table>
+              <AdminPaginationBar
+                totalItems={usersPagination.totalItems}
+                safePage={usersPagination.safePage}
+                totalPages={usersPagination.totalPages}
+                pageStartIndex={usersPagination.pageStartIndex}
+                pageEndIndex={usersPagination.pageEndIndex}
+                pageSize={usersPageSize}
+                itemLabel="users"
+                variant="embedded"
+                onPageChange={setUsersPage}
+                onPageSizeChange={(size) => {
+                  setUsersPageSize(size);
+                  setUsersPage(1);
+                }}
+              />
             </div>
           </div>
         )}
