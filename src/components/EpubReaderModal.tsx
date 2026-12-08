@@ -378,7 +378,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const themeCfg = THEME_STYLES[theme];
 
   return (
-    <div className={`fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden ${themeCfg.container}`}>
+    <div className={`fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${themeCfg.container}`}>
       {/* Reader Header */}
       <div className="h-14 px-3 sm:px-4 md:px-6 border-b border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -504,7 +504,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       <div className="relative flex-1 min-h-0 min-w-0 flex overflow-hidden">
         {showToc && (
           <aside
-            className={`absolute inset-y-0 left-0 z-30 w-72 max-w-[85vw] shadow-xl md:static md:shadow-none border-r border-stone-300/60 dark:border-stone-700/60 overflow-y-auto p-4 shrink-0 ${themeCfg.container}`}
+            className={`absolute inset-y-0 left-0 z-30 w-72 max-w-[85vw] shadow-xl md:static md:shadow-none border-r border-stone-300/60 dark:border-stone-700/60 overflow-y-auto overscroll-contain p-4 shrink-0 ${themeCfg.container}`}
           >
             <div className="text-xs font-mono uppercase tracking-wider opacity-60 mb-3">Contents</div>
             {toc.length === 0 ? (

@@ -1042,19 +1042,23 @@ export function PublicLibrary({
 
       {/* Book Detail Modal */}
       {selectedBook && (
-        <div className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-[#FBF9F5] dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden">
-            <div className="flex justify-end px-5 pt-4">
+        <div className="fixed inset-0 h-[100dvh] z-40 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto">
+          <div className="my-auto w-full max-w-2xl max-h-full bg-[#FBF9F5] dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden flex flex-col">
+            <div className="flex items-center justify-between px-5 pt-3.5 pb-2.5 border-b border-stone-200/70 dark:border-stone-800/70 shrink-0">
+              <span className="text-xs font-mono uppercase tracking-wider text-stone-500 dark:text-stone-400 truncate pr-2">
+                {selectedBook.genre} · {selectedBook.format.toUpperCase()}
+              </span>
               <button
                 type="button"
                 onClick={() => setSelectedBook(null)}
-                className="p-1.5 rounded-lg hover:bg-stone-200/60 dark:hover:bg-stone-800 cursor-pointer"
+                aria-label="Close book details"
+                className="p-1.5 rounded-lg hover:bg-stone-200/60 dark:hover:bg-stone-800 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="px-6 pb-7 pt-1 grid grid-cols-1 sm:grid-cols-12 gap-6 items-start">
-              <div className="sm:col-span-5">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 pb-6 sm:pb-7 pt-4 grid grid-cols-1 sm:grid-cols-12 gap-5 sm:gap-6 items-start">
+              <div className="sm:col-span-5 max-w-[11rem] w-full mx-auto sm:max-w-none">
                 <BookCover
                   title={selectedBook.title}
                   author={selectedBook.author}
@@ -1063,7 +1067,7 @@ export function PublicLibrary({
                   className="aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800"
                 />
               </div>
-              <div className="sm:col-span-7 space-y-4">
+              <div className="sm:col-span-7 space-y-4 min-w-0">
                 <div className="space-y-1.5">
                   <p className="text-xs uppercase tracking-widest text-stone-500 dark:text-stone-400">
                     {selectedBook.genre} · {selectedBook.format.toUpperCase()}

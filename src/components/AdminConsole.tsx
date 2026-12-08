@@ -2776,19 +2776,20 @@ export function AdminConsole({
 
       {/* Edit Book Metadata Modal */}
       {editingBook && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
+        <div className="fixed inset-0 h-[100dvh] z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto">
+          <div className="my-auto w-full max-w-lg max-h-full bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden flex flex-col">
+            <div className="px-5 sm:px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between shrink-0">
               <h3 className="font-serif text-lg font-medium">Edit Book Metadata</h3>
               <button
                 type="button"
                 onClick={() => setEditingBook(null)}
-                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                aria-label="Close edit book metadata modal"
+                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleSaveBookEdit} className="p-6 space-y-4 text-xs">
+            <form onSubmit={handleSaveBookEdit} className="p-5 sm:p-6 space-y-4 text-xs flex-1 min-h-0 overflow-y-auto overscroll-contain">
               <div>
                 <label className="block font-medium mb-1">Title</label>
                 <input
@@ -2906,23 +2907,24 @@ export function AdminConsole({
 
       {/* Create / Assign Book Series Modal */}
       {batchSeriesModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-xl bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2">
-                <ListOrdered className="w-4 h-4 text-[#9A3412]" />
-                <h3 className="font-serif text-lg font-medium">Create Book Series from Selection</h3>
+        <div className="fixed inset-0 h-[100dvh] z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto">
+          <div className="my-auto w-full max-w-xl max-h-full bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden flex flex-col">
+            <div className="px-5 sm:px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <ListOrdered className="w-4 h-4 text-[#9A3412] shrink-0" />
+                <h3 className="font-serif text-lg font-medium truncate">Create Book Series from Selection</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setBatchSeriesModalOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                aria-label="Close create book series modal"
+                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleApplyBatchSeries} className="p-6 space-y-4 text-xs overflow-y-auto">
+            <form onSubmit={handleApplyBatchSeries} className="p-5 sm:p-6 space-y-4 text-xs flex-1 min-h-0 overflow-y-auto overscroll-contain">
               <div>
                 <label htmlFor="batch-series-name-input" className="block font-medium mb-1">
                   Series Name

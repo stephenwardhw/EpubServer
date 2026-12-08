@@ -244,7 +244,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const canGoNext = twoPageView ? leftPageNum + 2 <= totalPages : leftPageNum < totalPages;
 
   return (
-    <div className="fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden bg-[#22201E] text-[#F5F2EB]">
+    <div className="fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden bg-[#22201E] text-[#F5F2EB] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <div className="h-14 px-3 sm:px-4 md:px-6 border-b border-stone-700 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
         <div className="min-w-0">
           <h2 className="font-serif text-sm md:text-base font-medium truncate">{book.title}</h2>
@@ -344,7 +344,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           if (relX < 0.45) goToPage('prev');
           else if (relX > 0.55) goToPage('next');
         }}
-        className="flex-1 min-h-0 min-w-0 overflow-auto flex p-2 sm:p-6 select-none"
+        className="flex-1 min-h-0 min-w-0 overflow-auto overscroll-contain flex p-2 sm:p-6 select-none"
       >
         {loading ? (
           <div className="my-auto text-sm text-stone-300">Rendering PDF document...</div>

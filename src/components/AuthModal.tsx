@@ -109,16 +109,16 @@ export function AuthModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#FBF9F5] dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+    <div className="fixed inset-0 h-[100dvh] z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto">
+      <div className="my-auto w-full max-w-md max-h-full bg-[#FBF9F5] dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden flex flex-col">
+        <div className="px-5 sm:px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
             {pendingVerificationEmail ? (
-              <Mail className="w-4 h-4 text-[#9A3412]" />
+              <Mail className="w-4 h-4 text-[#9A3412] shrink-0" />
             ) : (
-              <ShieldCheck className="w-4 h-4 text-[#9A3412]" />
+              <ShieldCheck className="w-4 h-4 text-[#9A3412] shrink-0" />
             )}
-            <h2 className="font-serif text-lg font-medium">
+            <h2 className="font-serif text-lg font-medium truncate">
               {pendingVerificationEmail
                 ? 'Verify Your Email'
                 : mode === 'setup-admin'
@@ -131,14 +131,15 @@ export function AuthModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-stone-200/60 dark:hover:bg-stone-800 cursor-pointer"
+            aria-label="Close authentication modal"
+            className="p-1.5 rounded-lg hover:bg-stone-200/60 dark:hover:bg-stone-800 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {pendingVerificationEmail ? (
-          <div className="p-6 space-y-4">
+          <div className="p-5 sm:p-6 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
             <div className="flex items-start gap-3 p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-900 dark:text-emerald-200">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-400" />
               <div className="space-y-1">
@@ -190,7 +191,7 @@ export function AuthModal({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
             {mode === 'setup-admin' ? (
               <p className="text-xs leading-relaxed text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-lg p-3">
                 No administrator account has been claimed yet. Create the primary Administrator credentials to secure

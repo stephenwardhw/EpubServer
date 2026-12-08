@@ -363,15 +363,15 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
   const activeChapter = activeChapterIndex >= 0 ? chapters[activeChapterIndex] : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#FBF9F5] dark:bg-[#121110] text-[#1C1917] dark:text-[#F5F2EB]">
+    <div className="fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden bg-[#FBF9F5] dark:bg-[#121110] text-[#1C1917] dark:text-[#F5F2EB] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       {/* Header Toolbar */}
-      <header className="h-14 border-b border-stone-200 dark:border-stone-800 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="h-14 border-b border-stone-200 dark:border-stone-800 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {chapters.length > 0 && (
             <button
               type="button"
               onClick={() => setShowChapters((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                 showChapters
                   ? 'border-[#9A3412] text-[#9A3412] dark:text-[#FDBA74] bg-[#9A3412]/10'
                   : 'border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800'
@@ -379,7 +379,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
               title="Toggle Chapters"
             >
               <List className="w-3.5 h-3.5" />
-              Chapters ({chapters.length})
+              <span className="hidden sm:inline">Chapters</span> ({chapters.length})
             </button>
           )}
           <div className="min-w-0">
@@ -391,7 +391,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span className="hidden sm:inline-block text-xs font-mono uppercase tracking-wider text-stone-500 dark:text-stone-400 mr-1">
             {book.format === 'zip' ? `ZIP · ${tracks.length || 1} Tracks` : book.format}
           </span>
@@ -415,15 +415,25 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
       </header>
 
       {/* Main Content Body */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Optional Chapter Sidebar */}
+      <div className="relative flex-1 flex min-h-0 min-w-0 overflow-hidden">
+        {/* Optional Chapter Sidebar (overlay drawer on mobile, side column on md+) */}
         {showChapters && chapters.length > 0 && (
-          <aside className="w-80 border-r border-stone-200 dark:border-stone-800 bg-[#F5F2EB]/60 dark:bg-[#171513] overflow-y-auto p-4 shrink-0">
+          <aside className="absolute inset-y-0 left-0 z-20 w-72 max-w-[85vw] shadow-xl md:static md:w-80 md:shadow-none border-r border-stone-200 dark:border-stone-800 bg-[#F5F2EB] dark:bg-[#171513] overflow-y-auto overscroll-contain p-4 shrink-0">
             <div className="flex items-center justify-between pb-3 mb-3 border-b border-stone-200 dark:border-stone-800">
               <p className="text-xs font-mono uppercase tracking-wider text-stone-500">
                 {isMultiTrack ? 'Tracks & Chapters' : 'Chapters'}
               </p>
-              <span className="text-xs font-mono tabular-nums text-stone-400">{chapters.length}</span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-mono tabular-nums text-stone-400">{chapters.length}</span>
+                <button
+                  type="button"
+                  onClick={() => setShowChapters(false)}
+                  aria-label="Close chapters drawer"
+                  className="md:hidden p-1 rounded hover:bg-stone-200/70 dark:hover:bg-stone-800 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
             <ol className="space-y-1">
               {chapters.map((ch, idx) => {
@@ -432,7 +442,12 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
                   <li key={`${ch.title}-${ch.startSeconds}-${idx}`}>
                     <button
                       type="button"
-                      onClick={() => seekTo(ch.startSeconds, true)}
+                      onClick={() => {
+                        seekTo(ch.startSeconds, true);
+                        if (window.innerWidth < 768) {
+                          setShowChapters(false);
+                        }
+                      }}
                       className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                         isCurrent
                           ? 'bg-[#9A3412]/12 text-[#9A3412] dark:text-[#FDBA74] font-semibold'
@@ -455,16 +470,16 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
         )}
 
         {/* Center Listening Stage */}
-        <main className="flex-1 overflow-y-auto flex items-center justify-center p-6 sm:p-10">
-          <div className="w-full max-w-xl space-y-7">
+        <main className="flex-1 min-w-0 overflow-y-auto overscroll-contain flex p-4 sm:p-10">
+          <div className="w-full max-w-xl m-auto space-y-5 sm:space-y-7">
             {error && (
               <div className="border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 rounded-lg px-4 py-3 text-sm">
                 {error}
               </div>
             )}
 
-            <div className="flex flex-col sm:flex-row items-center sm:items-end gap-6">
-              <div className="w-44 sm:w-48 shrink-0">
+            <div className="flex flex-col sm:flex-row items-center sm:items-end gap-5 sm:gap-6">
+              <div className="w-36 sm:w-48 shrink-0">
                 <BookCover
                   title={book.title}
                   author={book.author}
@@ -474,14 +489,14 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
                 />
               </div>
 
-              <div className="flex-1 text-center sm:text-left space-y-2 min-w-0">
+              <div className="flex-1 text-center sm:text-left space-y-2 min-w-0 max-w-full">
                 <div className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-[#9A3412] dark:text-[#FDBA74]">
-                  <Headphones className="w-3.5 h-3.5" />
+                  <Headphones className="w-3.5 h-3.5 shrink-0" />
                   {book.format === 'zip'
                     ? `Audiobook Bundle · ${tracks.length} ${tracks.length === 1 ? 'Track' : 'Tracks'}`
                     : `Audiobook · ${book.format.toUpperCase()}`}
                 </div>
-                <h1 className="font-serif text-2xl sm:text-3xl font-medium leading-tight text-balance">
+                <h1 className="font-serif text-xl sm:text-3xl font-medium leading-tight text-balance">
                   {book.title}
                 </h1>
                 <p className="text-sm text-stone-600 dark:text-stone-300">
@@ -504,7 +519,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
             </div>
 
             {/* Scrub Bar */}
-            <div className="space-y-2 bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5 shadow-xs">
+            <div className="space-y-2 bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-4 sm:p-5 shadow-xs">
               <input
                 type="range"
                 min={0}
@@ -557,11 +572,11 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
               </div>
 
               {/* Speed, Sleep Timer & Volume */}
-              <div className="pt-5 mt-4 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-4 text-xs">
+              <div className="pt-5 mt-4 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-3 sm:gap-4 text-xs">
                 {/* Playback Speed */}
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-stone-500 dark:text-stone-400">Speed</span>
-                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
+                  <div className="flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
                     {SPEED_OPTIONS.map((rate) => (
                       <button
                         key={rate}
