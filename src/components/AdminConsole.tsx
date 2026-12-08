@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ArrowUpDown,
   BookOpen,
   Check,
   CopyCheck,
@@ -29,6 +30,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  batchAssignBooksSeries,
   batchUpdateBooksGenre,
   createAdminUser,
   deleteAdminBook,
@@ -85,6 +87,8 @@ type AdminSection =
   | 'scanner'
   | 'users'
   | 'security';
+
+type CatalogueSortKey = 'title' | 'author' | 'series' | 'genre' | 'format' | 'addedAt' | 'fileSize';
 
 const BOOK_UPLOAD_ACCEPT =
   '.epub,.pdf,.zip,.ZIP,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav,application/zip,application/x-zip-compressed,application/x-zip,application/epub+zip,application/pdf,audio/*';
@@ -170,11 +174,22 @@ export function AdminConsole({
   const [inlineGenreDraft, setInlineGenreDraft] = useState('');
   const [savingGenreBookId, setSavingGenreBookId] = useState<number | null>(null);
 
-  // Batch selection & batch genre update
+  // Catalogue search, sort & batch selection
+  const [catalogueSearch, setCatalogueSearch] = useState('');
+  const [sortConfig, setSortConfig] = useState<{ key: CatalogueSortKey; direction: 'asc' | 'desc' }>({
+    key: 'addedAt',
+    direction: 'desc',
+  });
   const [selectedBookIds, setSelectedBookIds] = useState<number[]>([]);
   const [batchGenreChoice, setBatchGenreChoice] = useState('');
   const [batchCustomGenre, setBatchCustomGenre] = useState('');
   const [applyingBatchGenre, setApplyingBatchGenre] = useState(false);
+  const [batchSeriesModalOpen, setBatchSeriesModalOpen] = useState(false);
+  const [batchSeriesName, setBatchSeriesName] = useState('');
+  const [batchSeriesOrderIds, setBatchSeriesOrderIds] = useState<number[]>([]);
+  const [batchSeriesStartIndex, setBatchSeriesStartIndex] = useState('1');
+  const [batchSeriesAssignNumbers, setBatchSeriesAssignNumbers] = useState(true);
+  const [applyingBatchSeries, setApplyingBatchSeries] = useState(false);
   const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
   const lastCheckedBookIdRef = useRef<number | null>(null);
   const shiftHeldRef = useRef(false);
@@ -295,12 +310,6 @@ export function AdminConsole({
       return next.length === prev.length ? prev : next;
     });
   }, [books]);
-
-  useEffect(() => {
-    const el = selectAllCheckboxRef.current;
-    if (!el) return;
-    el.indeterminate = selectedBookIds.length > 0 && selectedBookIds.length < books.length;
-  }, [selectedBookIds.length, books.length]);
 
   useEffect(() => {
     if (section === 'duplicates' && user?.role === 'admin') {
@@ -489,17 +498,27 @@ export function AdminConsole({
     }
   };
 
-  const handleToggleSelectBook = (bookId: number) => {
+  const handleToggleSort = (key: CatalogueSortKey) => {
+    setSortConfig((prev) => {
+      if (prev.key === key) {
+        return { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' };
+      }
+      const defaultDesc = key === 'addedAt' || key === 'fileSize';
+      return { key, direction: defaultDesc ? 'desc' : 'asc' };
+    });
+  };
+
+  const handleToggleSelectBook = (bookId: number, visibleBooks: Book[]) => {
     const shiftHeld = shiftHeldRef.current;
     shiftHeldRef.current = false;
     const anchorId = lastCheckedBookIdRef.current;
 
     if (shiftHeld && anchorId !== null && anchorId !== bookId) {
-      const anchorIdx = books.findIndex((b) => b.id === anchorId);
-      const targetIdx = books.findIndex((b) => b.id === bookId);
+      const anchorIdx = visibleBooks.findIndex((b) => b.id === anchorId);
+      const targetIdx = visibleBooks.findIndex((b) => b.id === bookId);
       if (anchorIdx !== -1 && targetIdx !== -1) {
         const [start, end] = anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
-        const rangeIds = books.slice(start, end + 1).map((b) => b.id);
+        const rangeIds = visibleBooks.slice(start, end + 1).map((b) => b.id);
         const shouldSelect = !selectedBookIds.includes(bookId);
         setSelectedBookIds((prev) => {
           const next = new Set(prev);
@@ -520,12 +539,17 @@ export function AdminConsole({
     lastCheckedBookIdRef.current = bookId;
   };
 
-  const handleToggleSelectAll = () => {
-    if (books.length === 0) return;
-    if (selectedBookIds.length === books.length) {
-      setSelectedBookIds([]);
+  const handleToggleSelectAll = (visibleBooks: Book[]) => {
+    if (visibleBooks.length === 0) return;
+    const selectedSet = new Set(selectedBookIds);
+    const allVisibleSelected = visibleBooks.every((b) => selectedSet.has(b.id));
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleBooks.map((b) => b.id));
+      setSelectedBookIds((prev) => prev.filter((id) => !visibleSet.has(id)));
     } else {
-      setSelectedBookIds(books.map((b) => b.id));
+      const next = new Set(selectedBookIds);
+      for (const b of visibleBooks) next.add(b.id);
+      setSelectedBookIds(Array.from(next));
     }
   };
 
@@ -553,6 +577,85 @@ export function AdminConsole({
       setError(err instanceof Error ? err.message : 'Failed to update genres in batch');
     } finally {
       setApplyingBatchGenre(false);
+    }
+  };
+
+  const handleOpenBatchSeriesModal = (visibleBooks: Book[]) => {
+    if (selectedBookIds.length === 0) return;
+    const selectedSet = new Set(selectedBookIds);
+    const orderedVisibleSelected = visibleBooks.filter((b) => selectedSet.has(b.id));
+    const visibleSelectedSet = new Set(orderedVisibleSelected.map((b) => b.id));
+    const hiddenSelected = books.filter((b) => selectedSet.has(b.id) && !visibleSelectedSet.has(b.id));
+    const orderedBooks = [...orderedVisibleSelected, ...hiddenSelected];
+
+    const sharedSeriesNames = Array.from(
+      new Set(orderedBooks.map((b) => b.series?.trim()).filter((s): s is string => Boolean(s)))
+    );
+    setBatchSeriesOrderIds(orderedBooks.map((b) => b.id));
+    setBatchSeriesName(sharedSeriesNames.length === 1 ? sharedSeriesNames[0] : '');
+    setBatchSeriesStartIndex('1');
+    setBatchSeriesAssignNumbers(true);
+    setBatchSeriesModalOpen(true);
+  };
+
+  const handleMoveBatchSeriesBook = (index: number, delta: -1 | 1) => {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= batchSeriesOrderIds.length) return;
+    setBatchSeriesOrderIds((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
+  };
+
+  const handleRemoveFromBatchSeriesModal = (bookId: number) => {
+    setBatchSeriesOrderIds((prev) => prev.filter((id) => id !== bookId));
+  };
+
+  const handleApplyBatchSeries = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmedSeries = batchSeriesName.trim();
+    if (!trimmedSeries) {
+      setError('Enter a series name.');
+      return;
+    }
+    if (batchSeriesOrderIds.length === 0) {
+      setError('Select at least one book to add to the series.');
+      return;
+    }
+    const parsedStart = Number(batchSeriesStartIndex.trim() || '1');
+    if (batchSeriesAssignNumbers && (!Number.isFinite(parsedStart) || parsedStart < 0)) {
+      setError('Starting book number must be 0 or greater.');
+      return;
+    }
+
+    setApplyingBatchSeries(true);
+    setError('');
+    try {
+      const res = await batchAssignBooksSeries({
+        bookIds: batchSeriesOrderIds,
+        series: trimmedSeries,
+        startIndex: Math.floor(parsedStart),
+        assignOrder: batchSeriesAssignNumbers,
+      });
+      const updatedMap = new Map(res.updatedBooks.map((u) => [u.id, u]));
+      setBooks((prev) =>
+        prev.map((b) => {
+          const hit = updatedMap.get(b.id);
+          return hit ? { ...b, series: hit.series, seriesIndex: hit.seriesIndex } : b;
+        })
+      );
+      setBatchSeriesModalOpen(false);
+      setSelectedBookIds([]);
+      setBatchSeriesName('');
+      setBatchSeriesOrderIds([]);
+      showNotice(`Assigned ${res.updatedCount} book(s) to series "${res.series}".`);
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create book series');
+    } finally {
+      setApplyingBatchSeries(false);
     }
   };
 
@@ -862,6 +965,72 @@ export function AdminConsole({
     .filter((b) => !b.series?.trim())
     .sort((a, b) => a.title.localeCompare(b.title));
 
+  const trimmedCatalogueQuery = catalogueSearch.trim().toLowerCase();
+  const filteredCatalogueBooks = trimmedCatalogueQuery
+    ? books.filter((b) =>
+        [b.title, b.author, b.series, b.genre, b.format, b.filename, b.isbn, b.publishedYear]
+          .filter(Boolean)
+          .some((field) => String(field).toLowerCase().includes(trimmedCatalogueQuery))
+      )
+    : books;
+
+  const displayedCatalogueBooks = [...filteredCatalogueBooks].sort((a, b) => {
+    const dir = sortConfig.direction === 'asc' ? 1 : -1;
+    switch (sortConfig.key) {
+      case 'title':
+        return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) * dir;
+      case 'author': {
+        const cmp = a.author.localeCompare(b.author, undefined, { sensitivity: 'base' });
+        return (cmp !== 0 ? cmp : a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })) * dir;
+      }
+      case 'series': {
+        const aSer = a.series?.trim() || '';
+        const bSer = b.series?.trim() || '';
+        if (!aSer && !bSer) {
+          return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) * dir;
+        }
+        if (!aSer) return 1 * dir;
+        if (!bSer) return -1 * dir;
+        const serCmp = aSer.localeCompare(bSer, undefined, { sensitivity: 'base' });
+        if (serCmp !== 0) return serCmp * dir;
+        const aIdx = a.seriesIndex ?? Number.MAX_SAFE_INTEGER;
+        const bIdx = b.seriesIndex ?? Number.MAX_SAFE_INTEGER;
+        if (aIdx !== bIdx) return (aIdx - bIdx) * dir;
+        return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) * dir;
+      }
+      case 'genre': {
+        const cmp = a.genre.localeCompare(b.genre, undefined, { sensitivity: 'base' });
+        return (cmp !== 0 ? cmp : a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })) * dir;
+      }
+      case 'format': {
+        const cmp = a.format.localeCompare(b.format, undefined, { sensitivity: 'base' });
+        return (cmp !== 0 ? cmp : a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })) * dir;
+      }
+      case 'fileSize':
+        return ((a.fileSize || 0) - (b.fileSize || 0)) * dir;
+      case 'addedAt':
+      default: {
+        const at = parseAddedDate(a.addedAt)?.getTime() ?? 0;
+        const bt = parseAddedDate(b.addedAt)?.getTime() ?? 0;
+        if (at !== bt) return (at - bt) * dir;
+        return (a.id - b.id) * dir;
+      }
+    }
+  });
+
+  const selectedBookIdSet = new Set(selectedBookIds);
+  const selectedVisibleCount = displayedCatalogueBooks.filter((b) => selectedBookIdSet.has(b.id)).length;
+  const allVisibleSelected =
+    displayedCatalogueBooks.length > 0 && selectedVisibleCount === displayedCatalogueBooks.length;
+
+  useEffect(() => {
+    const el = selectAllCheckboxRef.current;
+    if (!el) return;
+    el.indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < displayedCatalogueBooks.length;
+  }, [selectedVisibleCount, displayedCatalogueBooks.length]);
+
+  const booksById = new Map(books.map((b) => [b.id, b]));
+
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row bg-[#F7F5F0] dark:bg-[#121110]">
       {/* Admin Left Sidebar */}
@@ -1077,6 +1246,36 @@ export function AdminConsole({
               </div>
             </div>
 
+            {/* Catalogue Search Bar */}
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-[14rem]">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={catalogueSearch}
+                  onChange={(e) => setCatalogueSearch(e.target.value)}
+                  placeholder="Search catalogue by title, author, series, genre, format, or filename..."
+                  aria-label="Search admin catalogue"
+                  className="w-full pl-9 pr-8 py-1.5 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+                />
+                {catalogueSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCatalogueSearch('')}
+                    aria-label="Clear catalogue search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <div className="text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums whitespace-nowrap">
+                {trimmedCatalogueQuery
+                  ? `Showing ${displayedCatalogueBooks.length} of ${books.length} books`
+                  : `${books.length} ${books.length === 1 ? 'book' : 'books'}`}
+              </div>
+            </div>
+
             {selectedBookIds.length > 0 && (
               <form
                 onSubmit={handleApplyBatchGenre}
@@ -1098,7 +1297,7 @@ export function AdminConsole({
                   <select
                     id="batch-genre-select"
                     value={batchGenreChoice}
-                    disabled={applyingBatchGenre}
+                    disabled={applyingBatchGenre || applyingBatchSeries}
                     onChange={(e) => {
                       setBatchGenreChoice(e.target.value);
                       if (e.target.value !== '__new__') {
@@ -1121,7 +1320,7 @@ export function AdminConsole({
                       type="text"
                       list="existing-genres-list"
                       autoFocus
-                      disabled={applyingBatchGenre}
+                      disabled={applyingBatchGenre || applyingBatchSeries}
                       value={batchCustomGenre}
                       onChange={(e) => setBatchCustomGenre(e.target.value)}
                       placeholder="New genre name..."
@@ -1134,6 +1333,7 @@ export function AdminConsole({
                     type="submit"
                     disabled={
                       applyingBatchGenre ||
+                      applyingBatchSeries ||
                       !(batchGenreChoice === '__new__' ? batchCustomGenre.trim() : batchGenreChoice.trim())
                     }
                     className="px-3.5 py-1.5 font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
@@ -1142,9 +1342,21 @@ export function AdminConsole({
                     {applyingBatchGenre ? 'Updating...' : 'Apply Genre'}
                   </button>
 
+                  <span className="h-4 w-px bg-stone-300 dark:bg-stone-700 mx-0.5 hidden sm:inline-block" aria-hidden="true" />
+
                   <button
                     type="button"
-                    disabled={applyingBatchGenre}
+                    disabled={applyingBatchGenre || applyingBatchSeries}
+                    onClick={() => handleOpenBatchSeriesModal(displayedCatalogueBooks)}
+                    className="px-3.5 py-1.5 font-medium rounded-lg border border-[#9A3412]/40 dark:border-[#FDBA74]/40 bg-white dark:bg-[#1A1816] text-[#9A3412] dark:text-[#FDBA74] hover:bg-[#9A3412]/10 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ListOrdered className="w-3.5 h-3.5" />
+                    Make Series
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={applyingBatchGenre || applyingBatchSeries}
                     onClick={() => {
                       setSelectedBookIds([]);
                       setBatchGenreChoice('');
@@ -1167,26 +1379,88 @@ export function AdminConsole({
                         <input
                           ref={selectAllCheckboxRef}
                           type="checkbox"
-                          checked={books.length > 0 && selectedBookIds.length === books.length}
-                          disabled={books.length === 0 || applyingBatchGenre}
-                          onChange={handleToggleSelectAll}
-                          aria-label="Select all books in catalogue"
+                          checked={allVisibleSelected}
+                          disabled={displayedCatalogueBooks.length === 0 || applyingBatchGenre || applyingBatchSeries}
+                          onChange={() => handleToggleSelectAll(displayedCatalogueBooks)}
+                          aria-label="Select all visible books in catalogue"
                           className="w-3.5 h-3.5 rounded border-stone-300 dark:border-stone-600 accent-[#9A3412] cursor-pointer align-middle"
                         />
                       </th>
-                      <th className="py-3 px-4 font-medium">Title</th>
-                      <th className="py-3 px-4 font-medium">Author</th>
-                      <th className="py-3 px-4 font-medium">Series</th>
-                      <th className="py-3 px-4 font-medium">Genre</th>
-                      <th className="py-3 px-4 font-medium">Format</th>
-                      <th className="py-3 px-4 font-medium whitespace-nowrap">Added</th>
-                      <th className="py-3 px-4 font-medium text-right">Size</th>
+                      {(
+                        [
+                          { key: 'title', label: 'Title', align: 'left' },
+                          { key: 'author', label: 'Author', align: 'left' },
+                          { key: 'series', label: 'Series', align: 'left' },
+                          { key: 'genre', label: 'Genre', align: 'left' },
+                          { key: 'format', label: 'Format', align: 'left' },
+                          { key: 'addedAt', label: 'Added', align: 'left' },
+                          { key: 'fileSize', label: 'Size', align: 'right' },
+                        ] as Array<{ key: CatalogueSortKey; label: string; align: 'left' | 'right' }>
+                      ).map((col) => {
+                        const isActive = sortConfig.key === col.key;
+                        return (
+                          <th
+                            key={col.key}
+                            aria-sort={
+                              isActive ? (sortConfig.direction === 'asc' ? 'ascending' : 'descending') : 'none'
+                            }
+                            className={`py-3 px-4 font-medium whitespace-nowrap ${
+                              col.align === 'right' ? 'text-right' : ''
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSort(col.key)}
+                              className={`inline-flex items-center gap-1 cursor-pointer select-none transition-colors ${
+                                col.align === 'right' ? 'justify-end w-full' : ''
+                              } ${
+                                isActive
+                                  ? 'text-[#9A3412] dark:text-[#FDBA74] font-semibold'
+                                  : 'hover:text-[#1C1917] dark:hover:text-white'
+                              }`}
+                            >
+                              <span>{col.label}</span>
+                              {isActive ? (
+                                sortConfig.direction === 'asc' ? (
+                                  <ArrowUp className="w-3 h-3 shrink-0" />
+                                ) : (
+                                  <ArrowDown className="w-3 h-3 shrink-0" />
+                                )
+                              ) : (
+                                <ArrowUpDown className="w-3 h-3 shrink-0 opacity-45" />
+                              )}
+                            </button>
+                          </th>
+                        );
+                      })}
                       <th className="py-3 px-4 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-200 dark:divide-stone-800">
-                    {books.map((book) => {
-                      const isSelected = selectedBookIds.includes(book.id);
+                    {displayedCatalogueBooks.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="py-10 px-4 text-center text-stone-500 dark:text-stone-400">
+                          <div className="space-y-2">
+                            <p>
+                              {trimmedCatalogueQuery
+                                ? `No books found matching "${catalogueSearch.trim()}".`
+                                : 'No books in catalogue yet.'}
+                            </p>
+                            {trimmedCatalogueQuery && (
+                              <button
+                                type="button"
+                                onClick={() => setCatalogueSearch('')}
+                                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                              >
+                                Clear Search
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ) : (
+                      displayedCatalogueBooks.map((book) => {
+                      const isSelected = selectedBookIdSet.has(book.id);
                       const parsedAdded = parseAddedDate(book.addedAt);
                       return (
                       <tr
@@ -1201,11 +1475,11 @@ export function AdminConsole({
                           <input
                             type="checkbox"
                             checked={isSelected}
-                            disabled={applyingBatchGenre}
+                            disabled={applyingBatchGenre || applyingBatchSeries}
                             onMouseDown={(e) => {
                               shiftHeldRef.current = e.shiftKey;
                             }}
-                            onChange={() => handleToggleSelectBook(book.id)}
+                            onChange={() => handleToggleSelectBook(book.id, displayedCatalogueBooks)}
                             aria-label={`Select ${book.title}`}
                             className="w-3.5 h-3.5 rounded border-stone-300 dark:border-stone-600 accent-[#9A3412] cursor-pointer align-middle"
                           />
@@ -1372,7 +1646,7 @@ export function AdminConsole({
                         </td>
                       </tr>
                       );
-                    })}
+                    }))}
                   </tbody>
                 </table>
               </div>
@@ -2500,6 +2774,194 @@ export function AdminConsole({
                   className="px-4 py-2 rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] cursor-pointer"
                 >
                   Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Assign Book Series Modal */}
+      {batchSeriesModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-xl bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <ListOrdered className="w-4 h-4 text-[#9A3412]" />
+                <h3 className="font-serif text-lg font-medium">Create Book Series from Selection</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchSeriesModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleApplyBatchSeries} className="p-6 space-y-4 text-xs overflow-y-auto">
+              <div>
+                <label htmlFor="batch-series-name-input" className="block font-medium mb-1">
+                  Series Name
+                </label>
+                <input
+                  id="batch-series-name-input"
+                  type="text"
+                  required
+                  autoFocus
+                  list="existing-series-list"
+                  value={batchSeriesName}
+                  onChange={(e) => setBatchSeriesName(e.target.value)}
+                  placeholder="Enter a new series name or pick an existing one..."
+                  className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+                />
+                {(() => {
+                  const existingGroup = groupedSeries.find(
+                    (g) => g.name.toLowerCase() === batchSeriesName.trim().toLowerCase()
+                  );
+                  if (!existingGroup) return null;
+                  const maxExistingIndex = existingGroup.books.reduce((max, b) => {
+                    const idx = b.seriesIndex ?? 0;
+                    return idx > max ? idx : max;
+                  }, existingGroup.books.length);
+                  const suggestedNext = maxExistingIndex + 1;
+                  return (
+                    <p className="mt-1.5 text-[11px] text-stone-500 dark:text-stone-400">
+                      Existing series &ldquo;{existingGroup.name}&rdquo; currently has {existingGroup.books.length}{' '}
+                      volume(s).{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBatchSeriesAssignNumbers(true);
+                          setBatchSeriesStartIndex(String(suggestedNext));
+                        }}
+                        className="text-[#9A3412] dark:text-[#FDBA74] underline hover:no-underline cursor-pointer"
+                      >
+                        Number starting at #{suggestedNext}
+                      </button>
+                    </p>
+                  );
+                })()}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={batchSeriesAssignNumbers}
+                    onChange={(e) => setBatchSeriesAssignNumbers(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded border-stone-300 dark:border-stone-600 accent-[#9A3412] cursor-pointer"
+                  />
+                  <span className="font-medium text-stone-700 dark:text-stone-200">
+                    Assign sequential reading order numbers
+                  </span>
+                </label>
+
+                {batchSeriesAssignNumbers && (
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="batch-series-start-index" className="text-stone-500 dark:text-stone-400">
+                      Start at #
+                    </label>
+                    <input
+                      id="batch-series-start-index"
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={batchSeriesStartIndex}
+                      onChange={(e) => setBatchSeriesStartIndex(e.target.value)}
+                      className="w-20 px-2.5 py-1 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-stone-600 dark:text-stone-300">
+                    Selected Books &amp; Reading Order ({batchSeriesOrderIds.length})
+                  </span>
+                  <span className="text-[11px] text-stone-400">Use arrows to arrange order</span>
+                </div>
+
+                <div className="border border-stone-200 dark:border-stone-800 rounded-lg divide-y divide-stone-200 dark:divide-stone-800 max-h-64 overflow-y-auto bg-stone-50/50 dark:bg-stone-900/30">
+                  {batchSeriesOrderIds.map((bookId, idx) => {
+                    const item = booksById.get(bookId);
+                    if (!item) return null;
+                    const rawNum = Number(batchSeriesStartIndex);
+                    const parsedStart =
+                      batchSeriesStartIndex.trim() !== '' && Number.isFinite(rawNum)
+                        ? Math.max(0, Math.floor(rawNum))
+                        : 1;
+                    return (
+                      <div
+                        key={bookId}
+                        className="px-3 py-2 flex items-center justify-between gap-3 bg-white dark:bg-[#1A1816]"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-mono tabular-nums text-[11px] font-semibold px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-[#9A3412] dark:text-[#FDBA74] shrink-0">
+                            {batchSeriesAssignNumbers ? `#${parsedStart + idx}` : '•'}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#1C1917] dark:text-[#F5F2EB] truncate">{item.title}</p>
+                            <p className="text-[11px] text-stone-500 truncate">{item.author}</p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0 || applyingBatchSeries}
+                            onClick={() => handleMoveBatchSeriesBook(idx, -1)}
+                            title="Move earlier in series"
+                            className="p-1 rounded border border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === batchSeriesOrderIds.length - 1 || applyingBatchSeries}
+                            onClick={() => handleMoveBatchSeriesBook(idx, 1)}
+                            title="Move later in series"
+                            className="p-1 rounded border border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          {batchSeriesOrderIds.length > 1 && (
+                            <button
+                              type="button"
+                              disabled={applyingBatchSeries}
+                              onClick={() => handleRemoveFromBatchSeriesModal(bookId)}
+                              title="Exclude from this series"
+                              className="p-1 rounded border border-stone-200 dark:border-stone-700 text-stone-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-stone-200 dark:border-stone-800">
+                <button
+                  type="button"
+                  disabled={applyingBatchSeries}
+                  onClick={() => setBatchSeriesModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    applyingBatchSeries || !batchSeriesName.trim() || batchSeriesOrderIds.length === 0
+                  }
+                  className="px-4 py-2 rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {applyingBatchSeries ? 'Saving Series...' : 'Save Series'}
                 </button>
               </div>
             </form>

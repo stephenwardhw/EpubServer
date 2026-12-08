@@ -387,6 +387,23 @@ export async function batchUpdateBooksGenre(
   });
 }
 
+export async function batchAssignBooksSeries(opts: {
+  bookIds: number[];
+  series: string;
+  startIndex?: number;
+  assignOrder?: boolean;
+}): Promise<{
+  ok: boolean;
+  series: string;
+  updatedCount: number;
+  updatedBooks: Array<{ id: number; series: string; seriesIndex: number | null }>;
+}> {
+  return apiRequest('/api/admin/books/batch-series', {
+    method: 'PATCH',
+    body: JSON.stringify(opts),
+  });
+}
+
 export async function enrichAdminBook(id: number): Promise<{ enriched: boolean; book: Book }> {
   return apiRequest(`/api/admin/books/${id}/enrich`, {
     method: 'POST',

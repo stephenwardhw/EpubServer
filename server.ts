@@ -1114,6 +1114,62 @@ async function startServer() {
     res.json({ ok: true, genre, updatedCount });
   });
 
+  adminRouter.patch('/books/batch-series', async (req, res) => {
+    const rawIds: unknown[] = Array.isArray(req.body?.bookIds) ? req.body.bookIds : [];
+    const ids = Array.from(
+      new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))
+    );
+    const series = String(req.body?.series || '').trim().slice(0, 200);
+    const assignOrder = req.body?.assignOrder !== false;
+    const rawStartIndex = Number(req.body?.startIndex ?? 1);
+    const startIndex = Number.isFinite(rawStartIndex) && rawStartIndex >= 0 ? Math.floor(rawStartIndex) : 1;
+
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Select at least one book to assign to a series.' });
+      return;
+    }
+    if (!series) {
+      res.status(400).json({ error: 'Provide a non-empty series name.' });
+      return;
+    }
+
+    const placeholders = ids.map(() => '?').join(',');
+    const existingRows = await dbAll<{ id: number }>(
+      `SELECT id FROM books WHERE id IN (${placeholders})`,
+      ids
+    );
+    const existingSet = new Set(existingRows.map((r) => r.id));
+    const orderedExistingIds = ids.filter((id) => existingSet.has(id));
+
+    if (orderedExistingIds.length === 0) {
+      res.status(404).json({ error: 'None of the selected books were found.' });
+      return;
+    }
+
+    const updatedBooks: Array<{ id: number; series: string; seriesIndex: number | null }> = [];
+    for (let i = 0; i < orderedExistingIds.length; i++) {
+      const bookId = orderedExistingIds[i];
+      const nextIndex = assignOrder ? startIndex + i : null;
+      await dbRun('UPDATE books SET series = ?, series_index = ? WHERE id = ?', [
+        series,
+        nextIndex,
+        bookId,
+      ]);
+      updatedBooks.push({ id: bookId, series, seriesIndex: nextIndex });
+    }
+
+    logInfo(
+      'series',
+      `Assigned ${updatedBooks.length} selected book(s) to series "${series}"${assignOrder ? ` starting at #${startIndex}` : ''}.`
+    );
+    res.json({
+      ok: true,
+      series,
+      updatedCount: updatedBooks.length,
+      updatedBooks,
+    });
+  });
+
   adminRouter.patch('/books/:id', async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
