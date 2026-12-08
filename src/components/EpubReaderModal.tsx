@@ -1,8 +1,27 @@
 import ePub, { type Book as EpubJsBook, type NavItem, type Rendition } from 'epubjs';
-import { BookOpen, ChevronLeft, ChevronRight, Columns2, Download, List, Minus, Plus, X } from 'lucide-react';
+import {
+  BookOpen,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Copy,
+  Download,
+  ExternalLink,
+  Globe,
+  List,
+  Loader2,
+  Minus,
+  Plus,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Type,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { downloadBookFile, fetchBookBinary, saveReadingProgress } from '../api';
-import type { Book } from '../types';
+import { downloadBookFile, fetchBookBinary, lookupDictionaryWord, saveReadingProgress } from '../api';
+import type { Book, DictionaryLookupResult } from '../types';
 
 interface EpubReaderModalProps {
   book: Book;
@@ -12,6 +31,24 @@ interface EpubReaderModalProps {
 }
 
 type ReaderTheme = 'paper' | 'sepia' | 'night';
+type ReaderFontFamily = 'serif' | 'georgia' | 'sans' | 'system' | 'mono' | 'publisher';
+
+interface ReaderTypographySettings {
+  theme: ReaderTheme;
+  fontFamily: ReaderFontFamily;
+  fontSize: number;
+  lineHeight: number;
+  paragraphSpacing: number;
+}
+
+interface SelectionMenuState {
+  word: string;
+  anchorX: number;
+  anchorTop: number;
+  anchorBottom: number;
+}
+
+const SETTINGS_STORAGE_KEY = 'bookshelf_epub_reader_settings_v1';
 
 const THEME_STYLES: Record<
   ReaderTheme,
@@ -42,6 +79,163 @@ const THEME_STYLES: Record<
       'linear-gradient(90deg, rgba(0,0,0,0.45) 0%, #1F1F23 8%, #18181B 88%, rgba(255,255,255,0.09) 95%, rgba(0,0,0,0.5) 100%)',
   },
 };
+
+const FONT_OPTIONS: Array<{
+  id: ReaderFontFamily;
+  label: string;
+  subtitle: string;
+  cssFamily: string | null;
+  previewClass: string;
+}> = [
+  {
+    id: 'serif',
+    label: 'Fraunces',
+    subtitle: 'Editorial Serif',
+    cssFamily: '"Fraunces", Georgia, Cambria, serif',
+    previewClass: 'font-serif',
+  },
+  {
+    id: 'georgia',
+    label: 'Georgia',
+    subtitle: 'Classic Book',
+    cssFamily: 'Georgia, Cambria, "Times New Roman", Times, serif',
+    previewClass: '[font-family:Georgia,serif]',
+  },
+  {
+    id: 'sans',
+    label: 'Plus Jakarta',
+    subtitle: 'Clean Sans',
+    cssFamily: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif',
+    previewClass: 'font-sans',
+  },
+  {
+    id: 'system',
+    label: 'System UI',
+    subtitle: 'Native Device',
+    cssFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    previewClass: '[font-family:system-ui,sans-serif]',
+  },
+  {
+    id: 'mono',
+    label: 'JetBrains Mono',
+    subtitle: 'Monospace',
+    cssFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
+    previewClass: 'font-mono',
+  },
+  {
+    id: 'publisher',
+    label: 'Book Default',
+    subtitle: 'Original EPUB',
+    cssFamily: null,
+    previewClass: 'font-serif italic',
+  },
+];
+
+function getDefaultSettings(): ReaderTypographySettings {
+  const defaultFontSize = typeof window !== 'undefined' && window.innerWidth < 640 ? 16 : 18;
+  return {
+    theme: 'paper',
+    fontFamily: 'serif',
+    fontSize: defaultFontSize,
+    lineHeight: 1.6,
+    paragraphSpacing: 0.8,
+  };
+}
+
+function clampNumber(val: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+function loadSavedSettings(): ReaderTypographySettings {
+  const defaults = getDefaultSettings();
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<ReaderTypographySettings>;
+    const validTheme: ReaderTheme =
+      parsed.theme === 'paper' || parsed.theme === 'sepia' || parsed.theme === 'night'
+        ? parsed.theme
+        : defaults.theme;
+    const validFont: ReaderFontFamily = FONT_OPTIONS.some((f) => f.id === parsed.fontFamily)
+      ? (parsed.fontFamily as ReaderFontFamily)
+      : defaults.fontFamily;
+    return {
+      theme: validTheme,
+      fontFamily: validFont,
+      fontSize: Math.round(clampNumber(parsed.fontSize, 12, 32, defaults.fontSize)),
+      lineHeight: Number(clampNumber(parsed.lineHeight, 1.15, 2.2, defaults.lineHeight).toFixed(2)),
+      paragraphSpacing: Number(clampNumber(parsed.paragraphSpacing, 0, 2, defaults.paragraphSpacing).toFixed(1)),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function getFontCssFamily(fontFamily: ReaderFontFamily): string | null {
+  return FONT_OPTIONS.find((f) => f.id === fontFamily)?.cssFamily ?? null;
+}
+
+function ensureGoogleFontsInDocument(doc: Document): void {
+  const head = doc.head || doc.documentElement;
+  if (!head || doc.getElementById('bookshelf-reader-fonts')) return;
+  const link = doc.createElement('link');
+  link.id = 'bookshelf-reader-fonts';
+  link.rel = 'stylesheet';
+  link.href =
+    'https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap';
+  head.appendChild(link);
+}
+
+function applyTypographyToDocument(doc: Document, settings: ReaderTypographySettings): void {
+  const head = doc.head || doc.documentElement;
+  if (!head) return;
+
+  ensureGoogleFontsInDocument(doc);
+
+  let styleEl = doc.getElementById('bookshelf-reader-typography') as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = doc.createElement('style');
+    styleEl.id = 'bookshelf-reader-typography';
+    head.appendChild(styleEl);
+  }
+
+  const fontCss = getFontCssFamily(settings.fontFamily);
+  const lineHeightStr = settings.lineHeight.toFixed(2);
+  const paragraphGapStr = settings.paragraphSpacing.toFixed(2);
+
+  styleEl.textContent = `
+    html, body {
+      font-size: ${settings.fontSize}px !important;
+      line-height: ${lineHeightStr} !important;
+      ${fontCss ? `font-family: ${fontCss} !important;` : ''}
+    }
+    ${fontCss ? `p, div, span, li, blockquote, dd, dt, td, th, em, strong, a { font-family: ${fontCss} !important; }` : ''}
+    p, li, blockquote, dd, dt {
+      line-height: ${lineHeightStr} !important;
+    }
+    p {
+      margin-top: 0 !important;
+      margin-bottom: ${paragraphGapStr}em !important;
+    }
+    p + p {
+      margin-top: 0 !important;
+    }
+  `;
+}
+
+function extractLookupWord(raw: string): string | null {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (!collapsed || collapsed.length > 64) return null;
+  const cleaned = collapsed.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').trim();
+  if (!cleaned || cleaned.length > 48) return null;
+  if (!/[\p{L}\p{N}]/u.test(cleaned)) return null;
+  const words = cleaned.split(/\s+/);
+  if (words.length > 4) return null;
+  return cleaned;
+}
 
 function computeEpubPercentage(
   mountedBook: EpubJsBook,
@@ -74,7 +268,20 @@ function computeEpubPercentage(
   return 0;
 }
 
+function getRenditionContents(
+  rendition: Rendition | null
+): Array<{ window?: Window; document?: Document }> {
+  if (!rendition) return [];
+  const raw = (rendition as unknown as { getContents?: () => unknown }).getContents?.();
+  if (Array.isArray(raw)) {
+    return raw as Array<{ window?: Window; document?: Document }>;
+  }
+  return raw ? [raw as { window?: Window; document?: Document }] : [];
+}
+
 export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressUpdated }: EpubReaderModalProps) {
+  const initialSettings = useRef<ReaderTypographySettings>(loadSavedSettings()).current;
+
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const epubBookRef = useRef<EpubJsBook | null>(null);
   const renditionRef = useRef<Rendition | null>(null);
@@ -88,17 +295,71 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const [error, setError] = useState('');
   const [toc, setToc] = useState<NavItem[]>([]);
   const [showToc, setShowToc] = useState(false);
-  const [theme, setTheme] = useState<ReaderTheme>('paper');
-  const [fontSize, setFontSize] = useState(() =>
-    typeof window !== 'undefined' && window.innerWidth < 640 ? 16 : 18
-  );
-  const [fontFamily, setFontFamily] = useState<'serif' | 'sans'>('serif');
+  const [showSettings, setShowSettings] = useState(false);
+
+  const [theme, setTheme] = useState<ReaderTheme>(initialSettings.theme);
+  const [fontFamily, setFontFamily] = useState<ReaderFontFamily>(initialSettings.fontFamily);
+  const [fontSize, setFontSize] = useState<number>(initialSettings.fontSize);
+  const [lineHeight, setLineHeight] = useState<number>(initialSettings.lineHeight);
+  const [paragraphSpacing, setParagraphSpacing] = useState<number>(initialSettings.paragraphSpacing);
+
   const [twoPageView, setTwoPageView] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
   const [progressPct, setProgressPct] = useState<number>(book.progress?.percentage || 0);
   const [currentChapter, setCurrentChapter] = useState<string>('');
   const [flipAnim, setFlipAnim] = useState<{ dir: 'next' | 'prev'; id: number } | null>(null);
+
+  // Word selection & Web Dictionary lookup state
+  const [selectionMenu, setSelectionMenu] = useState<SelectionMenuState | null>(null);
+  const [lookupExpanded, setLookupExpanded] = useState(false);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupResult, setLookupResult] = useState<DictionaryLookupResult | null>(null);
+  const [lookupError, setLookupError] = useState('');
+  const [copiedWord, setCopiedWord] = useState(false);
+
+  const typographySettings: ReaderTypographySettings = {
+    theme,
+    fontFamily,
+    fontSize,
+    lineHeight,
+    paragraphSpacing,
+  };
+  const typographyRef = useRef<ReaderTypographySettings>(typographySettings);
+  typographyRef.current = typographySettings;
+
+  const selectionMenuRef = useRef<SelectionMenuState | null>(selectionMenu);
+  selectionMenuRef.current = selectionMenu;
+  const lookupExpandedRef = useRef<boolean>(lookupExpanded);
+  lookupExpandedRef.current = lookupExpanded;
+
+  const dismissSelectionMenu = useCallback(() => {
+    setSelectionMenu(null);
+    setLookupExpanded(false);
+    setLookupLoading(false);
+    setLookupResult(null);
+    setLookupError('');
+    setCopiedWord(false);
+    try {
+      getRenditionContents(renditionRef.current).forEach((c) => {
+        c.window?.getSelection?.()?.removeAllRanges();
+      });
+    } catch {
+      // Ignore selection clear error
+    }
+  }, []);
+
+  // Persist reader typography settings
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify({ theme, fontFamily, fontSize, lineHeight, paragraphSpacing })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme, fontFamily, fontSize, lineHeight, paragraphSpacing]);
 
   const persistEpubProgress = useCallback(
     (cfi: string, pct: number) => {
@@ -136,6 +397,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     (dir: 'next' | 'prev') => {
       const rendition = renditionRef.current;
       if (!rendition) return;
+      dismissSelectionMenu();
       triggerFlip(dir);
       if (dir === 'next') {
         void rendition.next();
@@ -143,11 +405,95 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         void rendition.prev();
       }
     },
-    [triggerFlip]
+    [dismissSelectionMenu, triggerFlip]
   );
 
   const turnPageRef = useRef(turnPage);
   turnPageRef.current = turnPage;
+
+  const inspectSelectionFromContents = useCallback(
+    (contents: { window?: Window; document?: Document }) => {
+      const win = contents?.window;
+      const sel = win?.getSelection?.();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        if (!lookupExpandedRef.current) {
+          setSelectionMenu(null);
+        }
+        return;
+      }
+      const rawText = sel.toString();
+      const word = extractLookupWord(rawText);
+      if (!word) {
+        if (!lookupExpandedRef.current) {
+          setSelectionMenu(null);
+        }
+        return;
+      }
+
+      try {
+        const range = sel.getRangeAt(0);
+        const rect = range.getBoundingClientRect();
+        if (!rect || (rect.width === 0 && rect.height === 0)) return;
+
+        const viewerEl = viewerRef.current;
+        const frameEl = win?.frameElement as HTMLElement | null;
+        const baseRect = frameEl
+          ? frameEl.getBoundingClientRect()
+          : viewerEl?.getBoundingClientRect();
+        if (!baseRect) return;
+
+        const anchorX = baseRect.left + rect.left + rect.width / 2;
+        const anchorTop = baseRect.top + rect.top;
+        const anchorBottom = baseRect.top + rect.bottom;
+
+        setSelectionMenu((prev) => {
+          if (prev && prev.word === word && lookupExpandedRef.current) {
+            return { word, anchorX, anchorTop, anchorBottom };
+          }
+          setLookupExpanded(false);
+          setLookupLoading(false);
+          setLookupResult(null);
+          setLookupError('');
+          setCopiedWord(false);
+          return { word, anchorX, anchorTop, anchorBottom };
+        });
+      } catch {
+        // Ignore invalid range measurements
+      }
+    },
+    []
+  );
+
+  const handleLookupWord = useCallback(async (word: string) => {
+    setLookupExpanded(true);
+    setLookupLoading(true);
+    setLookupError('');
+    setLookupResult(null);
+    try {
+      const result = await lookupDictionaryWord(word);
+      setLookupResult(result);
+    } catch (err) {
+      setLookupError(
+        typeof navigator !== 'undefined' && !navigator.onLine
+          ? 'You appear to be offline. Reconnect to fetch web dictionary definitions.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to reach web dictionary right now.'
+      );
+    } finally {
+      setLookupLoading(false);
+    }
+  }, []);
+
+  const handleCopySelectedWord = useCallback((word: string) => {
+    navigator.clipboard?.writeText(word).then(
+      () => {
+        setCopiedWord(true);
+        setTimeout(() => setCopiedWord(false), 1600);
+      },
+      () => {}
+    );
+  }, []);
 
   useEffect(() => {
     const onResize = () => {
@@ -170,6 +516,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   useEffect(() => {
     let active = true;
     let mountedBook: EpubJsBook | null = null;
+    const cleanupContentListeners: Array<() => void> = [];
 
     async function loadEpub() {
       setLoading(true);
@@ -216,13 +563,49 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           body: { background: '#18181B', color: '#E4E4E7', padding: bodyPadding },
         });
 
+        // Apply latest typography & attach selection listeners inside every chapter iframe
+        rendition.hooks.content.register((contents: { document: Document; window: Window }) => {
+          if (!active) return;
+          const doc = contents.document;
+          applyTypographyToDocument(doc, typographyRef.current);
+
+          let selTimer: ReturnType<typeof setTimeout> | null = null;
+          let touchTimer: ReturnType<typeof setTimeout> | null = null;
+          let mouseTimer: ReturnType<typeof setTimeout> | null = null;
+
+          const onMouseUp = () => {
+            if (mouseTimer) clearTimeout(mouseTimer);
+            mouseTimer = setTimeout(() => inspectSelectionFromContents(contents), 25);
+          };
+          const onTouchEnd = () => {
+            if (touchTimer) clearTimeout(touchTimer);
+            touchTimer = setTimeout(() => inspectSelectionFromContents(contents), 140);
+          };
+          const onSelectionChange = () => {
+            if (selTimer) clearTimeout(selTimer);
+            selTimer = setTimeout(() => inspectSelectionFromContents(contents), 220);
+          };
+
+          doc.addEventListener('mouseup', onMouseUp);
+          doc.addEventListener('touchend', onTouchEnd);
+          doc.addEventListener('selectionchange', onSelectionChange);
+
+          cleanupContentListeners.push(() => {
+            if (selTimer) clearTimeout(selTimer);
+            if (touchTimer) clearTimeout(touchTimer);
+            if (mouseTimer) clearTimeout(mouseTimer);
+            doc.removeEventListener('mouseup', onMouseUp);
+            doc.removeEventListener('touchend', onTouchEnd);
+            doc.removeEventListener('selectionchange', onSelectionChange);
+          });
+        });
+
         await mountedBook.ready;
         const nav = await mountedBook.loaded.navigation;
         if (active) {
           setToc(nav.toc || []);
         }
 
-        // Generate locations and immediately update progress for the current spot once indexed
         mountedBook.locations
           .generate(1024)
           .then(() => {
@@ -263,6 +646,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           const sel = win?.getSelection?.();
           if (sel && !sel.isCollapsed && String(sel).trim().length > 0) return;
 
+          if (selectionMenuRef.current) {
+            dismissSelectionMenu();
+            return;
+          }
+
           const target = event.target as HTMLElement | null;
           if (target?.closest?.('a, button, input, select, textarea, summary, [role="button"]')) {
             return;
@@ -289,12 +677,19 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         rendition.on('keydown', (event: KeyboardEvent) => {
           if (event.key === 'ArrowRight') turnPageRef.current('next');
           if (event.key === 'ArrowLeft') turnPageRef.current('prev');
-          if (event.key === 'Escape') handleClose();
+          if (event.key === 'Escape') {
+            if (selectionMenuRef.current) {
+              dismissSelectionMenu();
+            } else {
+              handleClose();
+            }
+          }
         });
 
         await rendition.display(book.progress?.location || undefined);
-        rendition.themes.select(theme);
-        rendition.themes.fontSize(`${fontSize}px`);
+        const currentSettings = typographyRef.current;
+        rendition.themes.select(currentSettings.theme);
+        rendition.themes.fontSize(`${currentSettings.fontSize}px`);
         if (active) setLoading(false);
       } catch (err) {
         if (active) {
@@ -308,13 +703,14 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
 
     return () => {
       active = false;
+      cleanupContentListeners.forEach((fn) => fn());
       if (mountedBook) {
         mountedBook.destroy();
       }
     };
   }, [book.id]);
 
-  // Reflow between Single-Page / Two-Page Spread and whenever container size changes (mobile rotation, bars, TOC)
+  // Reflow between Single-Page / Two-Page Spread and whenever container size changes
   useEffect(() => {
     const rendition = renditionRef.current;
     const container = viewerRef.current;
@@ -352,39 +748,635 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     };
   }, [twoPageView, loading, showToc]);
 
+  // Live-update theme, font family, font size, line height, and paragraph spacing
   useEffect(() => {
     const rendition = renditionRef.current;
     if (!rendition) return;
+
+    const currentSettings: ReaderTypographySettings = {
+      theme,
+      fontFamily,
+      fontSize,
+      lineHeight,
+      paragraphSpacing,
+    };
+
     rendition.themes.select(theme);
     rendition.themes.fontSize(`${fontSize}px`);
-    rendition.themes.override(
-      'font-family',
-      fontFamily === 'serif'
-        ? '"Fraunces", Georgia, serif'
-        : '"Plus Jakarta Sans", -apple-system, sans-serif'
-    );
-  }, [theme, fontSize, fontFamily]);
+
+    const fontCss = getFontCssFamily(fontFamily);
+    if (fontCss) {
+      rendition.themes.override('font-family', fontCss);
+    }
+
+    try {
+      getRenditionContents(rendition).forEach((contents) => {
+        if (contents?.document) {
+          applyTypographyToDocument(contents.document, currentSettings);
+        }
+      });
+    } catch {
+      // Ignore transient content update errors
+    }
+
+    const container = viewerRef.current;
+    if (!loading && container) {
+      const renditionResize = (rendition as unknown as { resize?: (width?: number, height?: number) => void })
+        .resize;
+      const timer = setTimeout(() => {
+        const rect = container.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          renditionResize?.call(rendition, Math.floor(rect.width), Math.floor(rect.height));
+        }
+      }, 40);
+      return () => clearTimeout(timer);
+    }
+  }, [theme, fontFamily, fontSize, lineHeight, paragraphSpacing, loading]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (showSettings) {
+        if (e.key === 'Escape') setShowSettings(false);
+        return;
+      }
+      if (selectionMenuRef.current) {
+        if (e.key === 'Escape') {
+          dismissSelectionMenu();
+          return;
+        }
+      }
       if (e.key === 'ArrowRight') turnPageRef.current('next');
       if (e.key === 'ArrowLeft') turnPageRef.current('prev');
       if (e.key === 'Escape') handleClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [handleClose]);
+  }, [dismissSelectionMenu, handleClose, showSettings]);
+
+  const handleResetSettings = () => {
+    const defaults = getDefaultSettings();
+    setTheme(defaults.theme);
+    setFontFamily(defaults.fontFamily);
+    setFontSize(defaults.fontSize);
+    setLineHeight(defaults.lineHeight);
+    setParagraphSpacing(defaults.paragraphSpacing);
+  };
 
   const themeCfg = THEME_STYLES[theme];
+  const activeFontOption = FONT_OPTIONS.find((f) => f.id === fontFamily) || FONT_OPTIONS[0];
+
+  // Compute safe viewport coordinates for the word selection lookup popover
+  const renderSelectionMenu = () => {
+    if (!selectionMenu) return null;
+    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 390;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 844;
+    const isNarrow = viewportW < 640;
+
+    const encodedWord = encodeURIComponent(selectionMenu.word);
+    const encodedLower = encodeURIComponent(selectionMenu.word.toLowerCase());
+    const googleDefineUrl = `https://www.google.com/search?q=${encodeURIComponent(`define ${selectionMenu.word}`)}`;
+    const wiktionaryUrl = `https://en.wiktionary.org/wiki/${encodedLower}`;
+    const merriamUrl = `https://www.merriam-webster.com/dictionary/${encodedLower}`;
+    const wikiSearchUrl = `https://en.wikipedia.org/wiki/Special:Search?search=${encodedWord}`;
+
+    const menuWidth = lookupExpanded ? Math.min(380, viewportW - 24) : Math.min(310, viewportW - 24);
+    const clampedLeft = Math.max(12, Math.min(viewportW - menuWidth - 12, selectionMenu.anchorX - menuWidth / 2));
+
+    // On mobile phones, dock neatly above the bottom toolbar when expanded or place below selection
+    // so iOS/Android native selection handles above the word aren't overlapped.
+    const placeBelow = isNarrow || selectionMenu.anchorTop < (lookupExpanded ? 320 : 150);
+    const estimatedTop = placeBelow
+      ? Math.min(viewportH - (lookupExpanded ? 300 : 135), selectionMenu.anchorBottom + 12)
+      : Math.max(64, selectionMenu.anchorTop - (lookupExpanded ? 300 : 112));
+
+    const positionStyle =
+      isNarrow && lookupExpanded
+        ? undefined
+        : {
+            left: `${Math.round(clampedLeft)}px`,
+            top: `${Math.round(estimatedTop)}px`,
+            width: `${menuWidth}px`,
+          };
+
+    return (
+      <div
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        style={positionStyle}
+        className={`fixed z-50 rounded-xl border shadow-2xl overflow-hidden flex flex-col transition-all ${
+          isNarrow && lookupExpanded
+            ? 'left-3 right-3 bottom-[max(3.5rem,calc(env(safe-area-inset-bottom)+3.25rem))] max-h-[60dvh]'
+            : 'max-h-[65dvh]'
+        } ${
+          theme === 'night'
+            ? 'bg-[#232327] text-[#F4F4F5] border-stone-700'
+            : theme === 'sepia'
+              ? 'bg-[#FAF2E3] text-[#3B2E1E] border-[#DECBAE]'
+              : 'bg-white text-[#1C1917] border-stone-200'
+        }`}
+        role="dialog"
+        aria-label={`Word lookup menu for ${selectionMenu.word}`}
+      >
+        {/* Selected Word Header */}
+        <div className="px-3.5 py-2.5 border-b border-current/10 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Search className={`w-3.5 h-3.5 shrink-0 ${theme === 'night' ? 'text-[#FDBA74]' : 'text-[#9A3412]'}`} />
+            <span className="font-serif font-medium text-sm truncate">&ldquo;{selectionMenu.word}&rdquo;</span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleCopySelectedWord(selectionMenu.word)}
+              title="Copy selected text"
+              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              {copiedWord ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={dismissSelectionMenu}
+              aria-label="Close word lookup menu"
+              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Primary Action Buttons */}
+        <div className="px-3.5 py-2.5 flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void handleLookupWord(selectionMenu.word)}
+            className="flex-1 min-w-[9rem] px-3 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Globe className="w-3.5 h-3.5" />
+            {lookupLoading ? 'Looking Up...' : 'Look Up Meaning'}
+          </button>
+
+          <a
+            href={googleDefineUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onMouseDown={(e) => e.preventDefault()}
+            className="px-3 py-2 text-xs font-medium rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            Web Search
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        </div>
+
+        {/* Expanded Dictionary Definition Area */}
+        {lookupExpanded && (
+          <div className="border-t border-current/10 px-3.5 py-3 space-y-3 text-xs flex-1 min-h-0 overflow-y-auto overscroll-contain">
+            {lookupLoading ? (
+              <div className="py-4 flex items-center justify-center gap-2 opacity-75">
+                <Loader2 className={`w-4 h-4 animate-spin ${theme === 'night' ? 'text-[#FDBA74]' : 'text-[#9A3412]'}`} />
+                <span>Looking up &ldquo;{selectionMenu.word}&rdquo; on the web...</span>
+              </div>
+            ) : lookupError ? (
+              <p className="text-red-600 dark:text-red-400 leading-relaxed">{lookupError}</p>
+            ) : lookupResult && lookupResult.found && lookupResult.meanings.length > 0 ? (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="font-serif text-base font-semibold">{lookupResult.word}</span>
+                    {lookupResult.phonetic && (
+                      <span className="font-mono text-[11px] opacity-70">{lookupResult.phonetic}</span>
+                    )}
+                  </div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider opacity-60">
+                    {lookupResult.source}
+                  </span>
+                </div>
+
+                {lookupResult.meanings.map((meaning, mIdx) => (
+                  <div key={`${meaning.partOfSpeech}-${mIdx}`} className="space-y-1">
+                    <span className="inline-block px-1.5 py-0.5 rounded bg-current/10 font-mono text-[10px] uppercase tracking-wider">
+                      {meaning.partOfSpeech}
+                    </span>
+                    <ol className="list-decimal list-inside space-y-1.5 leading-relaxed">
+                      {meaning.definitions.map((def, dIdx) => (
+                        <li key={dIdx}>
+                          <span>{def.definition}</span>
+                          {def.example && (
+                            <p className="mt-0.5 pl-4 italic opacity-75">&ldquo;{def.example}&rdquo;</p>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="opacity-75 leading-relaxed">
+                No direct dictionary entry found for &ldquo;{selectionMenu.word}&rdquo;. Use a web search below to view
+                results online.
+              </p>
+            )}
+
+            {/* Direct Web Dictionary / Search Links */}
+            <div className="pt-2 border-t border-current/10 flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] opacity-60 mr-1">Open on web:</span>
+              <a
+                href={googleDefineUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2 py-1 rounded border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1 text-[11px]"
+              >
+                Google <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+              <a
+                href={wiktionaryUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2 py-1 rounded border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1 text-[11px]"
+              >
+                Wiktionary <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+              <a
+                href={merriamUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2 py-1 rounded border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1 text-[11px]"
+              >
+                Merriam-Webster <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+              <a
+                href={wikiSearchUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2 py-1 rounded border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1 text-[11px]"
+              >
+                Wikipedia <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Render full Reader Settings Page modal
+  const renderSettingsModal = () => {
+    if (!showSettings) return null;
+
+    return (
+      <div
+        onClick={() => setShowSettings(false)}
+        className="fixed inset-0 h-[100dvh] z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto"
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reader Settings"
+          className={`my-auto w-full max-w-lg max-h-full rounded-xl border shadow-2xl overflow-hidden flex flex-col ${
+            theme === 'night'
+              ? 'bg-[#1F1F23] text-[#F4F4F5] border-stone-700'
+              : theme === 'sepia'
+                ? 'bg-[#FAF2E3] text-[#3B2E1E] border-[#DECBAE]'
+                : 'bg-[#FBF9F5] text-[#1C1917] border-stone-200'
+          }`}
+        >
+          {/* Settings Header */}
+          <div className="px-5 py-4 border-b border-current/15 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Type className={`w-4 h-4 shrink-0 ${theme === 'night' ? 'text-[#FDBA74]' : 'text-[#9A3412]'}`} />
+              <h3 className="font-serif text-lg font-medium truncate">Reader Settings</h3>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleResetSettings}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1.5 cursor-pointer"
+                title="Reset reader typography to defaults"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSettings(false)}
+                aria-label="Close reader settings"
+                className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Scrollable Settings Body */}
+          <div className="p-5 space-y-6 flex-1 min-h-0 overflow-y-auto overscroll-contain text-sm">
+            {/* Live Typography Preview */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs opacity-70">
+                <span className="font-mono uppercase tracking-wider">Live Preview</span>
+                <span className="font-mono tabular-nums">
+                  {activeFontOption.label} · {fontSize}px · {lineHeight.toFixed(2)} lines · {paragraphSpacing.toFixed(1)}
+                  em gap
+                </span>
+              </div>
+              <div
+                className={`rounded-xl border border-current/15 p-4 overflow-hidden ${themeCfg.container}`}
+              >
+                <div
+                  style={{
+                    fontFamily: activeFontOption.cssFamily || undefined,
+                    fontSize: `${Math.min(fontSize, 24)}px`,
+                    lineHeight,
+                  }}
+                >
+                  <p style={{ marginBottom: `${paragraphSpacing}em` }}>
+                    The morning sun slanted through the library window, illuminating rows of well-worn volumes along the
+                    oak shelves.
+                  </p>
+                  <p className="mb-0">
+                    Adjusting line and paragraph spacing makes long chapters easier on the eyes across every screen.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Reading Theme & Page Layout */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="block text-xs font-mono uppercase tracking-wider opacity-70">Theme</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['paper', 'sepia', 'night'] as ReaderTheme[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setTheme(t)}
+                      className={`px-2.5 py-2 rounded-lg border text-xs font-medium flex flex-col items-center gap-1.5 transition-all cursor-pointer ${
+                        theme === t
+                          ? 'border-[#9A3412] ring-1 ring-[#9A3412] font-semibold'
+                          : 'border-current/20 hover:border-current/40'
+                      }`}
+                    >
+                      <span
+                        className="w-5 h-5 rounded-full border border-current/25"
+                        style={{ backgroundColor: THEME_STYLES[t].bg }}
+                      />
+                      <span>{THEME_STYLES[t].label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-mono uppercase tracking-wider opacity-70">Page Layout</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      manualLayoutRef.current = true;
+                      setTwoPageView(false);
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      !twoPageView
+                        ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                        : 'border-current/20 hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    1 Page
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      manualLayoutRef.current = true;
+                      setTwoPageView(true);
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      twoPageView
+                        ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                        : 'border-current/20 hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <Columns2 className="w-3.5 h-3.5" />
+                    2 Pages
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Font Family */}
+            <div className="space-y-2">
+              <label className="block text-xs font-mono uppercase tracking-wider opacity-70">Font Family</label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {FONT_OPTIONS.map((opt) => {
+                  const selected = fontFamily === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setFontFamily(opt.id)}
+                      className={`px-3 py-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                        selected
+                          ? 'border-[#9A3412] bg-[#9A3412]/10 ring-1 ring-[#9A3412]'
+                          : 'border-current/20 hover:border-current/40 hover:bg-black/5 dark:hover:bg-white/5'
+                      }`}
+                    >
+                      <p className={`text-sm font-medium leading-tight ${opt.previewClass}`}>{opt.label}</p>
+                      <p className="text-[11px] opacity-65 mt-0.5">{opt.subtitle}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Font Size */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label htmlFor="reader-font-size-slider" className="text-xs font-mono uppercase tracking-wider opacity-70">
+                  Font Size
+                </label>
+                <span className="text-xs font-mono tabular-nums font-semibold">{fontSize}px</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setFontSize((s) => Math.max(12, s - 1))}
+                  aria-label="Decrease font size"
+                  className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  id="reader-font-size-slider"
+                  type="range"
+                  min={12}
+                  max={32}
+                  step={1}
+                  value={fontSize}
+                  onChange={(e) => setFontSize(Number(e.target.value))}
+                  className="flex-1 accent-[#9A3412] cursor-pointer"
+                />
+                <button
+                  type="button"
+                  onClick={() => setFontSize((s) => Math.min(32, s + 1))}
+                  aria-label="Increase font size"
+                  className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Line Spacing */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label htmlFor="reader-line-height-slider" className="text-xs font-mono uppercase tracking-wider opacity-70">
+                  Line Spacing
+                </label>
+                <span className="text-xs font-mono tabular-nums font-semibold">{lineHeight.toFixed(2)}×</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setLineHeight((v) => Number(Math.max(1.15, v - 0.05).toFixed(2)))}
+                  aria-label="Decrease line spacing"
+                  className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  id="reader-line-height-slider"
+                  type="range"
+                  min={1.15}
+                  max={2.2}
+                  step={0.05}
+                  value={lineHeight}
+                  onChange={(e) => setLineHeight(Number(Number(e.target.value).toFixed(2)))}
+                  className="flex-1 accent-[#9A3412] cursor-pointer"
+                />
+                <button
+                  type="button"
+                  onClick={() => setLineHeight((v) => Number(Math.min(2.2, v + 0.05).toFixed(2)))}
+                  aria-label="Increase line spacing"
+                  className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {[
+                  { label: 'Compact', val: 1.3 },
+                  { label: 'Balanced', val: 1.6 },
+                  { label: 'Relaxed', val: 1.85 },
+                  { label: 'Wide', val: 2.1 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setLineHeight(preset.val)}
+                    className={`px-2.5 py-1 rounded-md border text-[11px] font-mono cursor-pointer ${
+                      Math.abs(lineHeight - preset.val) < 0.03
+                        ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                        : 'border-current/20 hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {preset.label} ({preset.val})
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Paragraph Spacing */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="reader-paragraph-spacing-slider"
+                  className="text-xs font-mono uppercase tracking-wider opacity-70"
+                >
+                  Paragraph Spacing
+                </label>
+                <span className="text-xs font-mono tabular-nums font-semibold">{paragraphSpacing.toFixed(1)}em</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setParagraphSpacing((v) => Number(Math.max(0, v - 0.1).toFixed(1)))}
+                  aria-label="Decrease paragraph spacing"
+                  className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  id="reader-paragraph-spacing-slider"
+                  type="range"
+                  min={0}
+                  max={2.0}
+                  step={0.1}
+                  value={paragraphSpacing}
+                  onChange={(e) => setParagraphSpacing(Number(Number(e.target.value).toFixed(1)))}
+                  className="flex-1 accent-[#9A3412] cursor-pointer"
+                />
+                <button
+                  type="button"
+                  onClick={() => setParagraphSpacing((v) => Number(Math.min(2.0, v + 0.1).toFixed(1)))}
+                  aria-label="Increase paragraph spacing"
+                  className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {[
+                  { label: 'None', val: 0 },
+                  { label: 'Tight', val: 0.4 },
+                  { label: 'Standard', val: 0.8 },
+                  { label: 'Wide', val: 1.4 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setParagraphSpacing(preset.val)}
+                    className={`px-2.5 py-1 rounded-md border text-[11px] font-mono cursor-pointer ${
+                      Math.abs(paragraphSpacing - preset.val) < 0.05
+                        ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                        : 'border-current/20 hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {preset.label} ({preset.val}em)
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Settings Footer */}
+          <div className="px-5 py-3.5 border-t border-current/15 flex items-center justify-end shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSettings(false)}
+              className="px-5 py-2 rounded-lg bg-[#9A3412] text-white text-xs font-medium hover:bg-[#7C2D12] cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div className={`fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${themeCfg.container}`}>
+    <div
+      className={`fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${themeCfg.container}`}
+    >
       {/* Reader Header */}
       <div className="h-14 px-3 sm:px-4 md:px-6 border-b border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
-            onClick={() => setShowToc((v) => !v)}
+            onClick={() => {
+              dismissSelectionMenu();
+              setShowToc((v) => !v);
+            }}
             className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
             title="Table of Contents"
           >
@@ -434,44 +1426,14 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             </button>
           </div>
 
-          {/* Font size controls */}
-          <div className="flex items-center gap-0.5 sm:gap-1 border border-current/20 rounded-lg px-1 sm:px-1.5 py-1">
-            <button
-              type="button"
-              onClick={() => setFontSize((s) => Math.max(13, s - 2))}
-              className="p-1 hover:bg-black/5 rounded cursor-pointer"
-              title="Decrease font size"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <span className="hidden sm:inline text-xs font-mono tabular-nums px-1">{fontSize}px</span>
-            <button
-              type="button"
-              onClick={() => setFontSize((s) => Math.min(26, s + 2))}
-              className="p-1 hover:bg-black/5 rounded cursor-pointer"
-              title="Increase font size"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Font family */}
-          <button
-            type="button"
-            onClick={() => setFontFamily((f) => (f === 'serif' ? 'sans' : 'serif'))}
-            className="hidden lg:inline-flex px-2.5 py-1.5 text-xs font-medium border border-current/20 rounded-lg hover:bg-black/5 cursor-pointer whitespace-nowrap"
-          >
-            {fontFamily === 'serif' ? 'Serif' : 'Sans'}
-          </button>
-
-          {/* Theme selector */}
-          <div className="flex items-center gap-0.5 sm:gap-1 p-0.5 border border-current/20 rounded-lg">
+          {/* Quick Theme selector on medium+ screens */}
+          <div className="hidden md:flex items-center gap-1 p-0.5 border border-current/20 rounded-lg">
             {(['paper', 'sepia', 'night'] as ReaderTheme[]).map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setTheme(t)}
-                className={`px-1.5 sm:px-2 py-1 text-[11px] sm:text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   theme === t ? 'bg-[#9A3412] text-white' : 'opacity-70 hover:opacity-100'
                 }`}
               >
@@ -479,6 +1441,20 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               </button>
             ))}
           </div>
+
+          {/* Reader Settings Page Button */}
+          <button
+            type="button"
+            onClick={() => {
+              dismissSelectionMenu();
+              setShowSettings(true);
+            }}
+            className="px-2.5 py-1.5 text-xs font-medium border border-current/20 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            title="Typography & Display Settings"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Settings</span>
+          </button>
 
           <button
             type="button"
@@ -533,6 +1509,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         <div
           onClick={(e) => {
             if (loading || error) return;
+            if (selectionMenu) {
+              dismissSelectionMenu();
+              return;
+            }
             const rect = e.currentTarget.getBoundingClientRect();
             if (rect.width <= 0) return;
             const relX = (e.clientX - rect.left) / rect.width;
@@ -693,6 +1673,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           Next <ChevronRight className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {/* Word Selection Lookup Menu & Reader Settings Page */}
+      {renderSelectionMenu()}
+      {renderSettingsModal()}
     </div>
   );
 }

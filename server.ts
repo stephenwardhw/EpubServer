@@ -948,6 +948,128 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/dictionary', requireCatalogAccess, async (req, res) => {
+    const rawWord = typeof req.query.word === 'string' ? req.query.word : '';
+    const cleaned = rawWord.replace(/\s+/g, ' ').trim();
+    if (!cleaned || cleaned.length > 64 || !/[\p{L}\p{N}]/u.test(cleaned)) {
+      res.status(400).json({ error: 'Provide a valid word or short phrase to look up.' });
+      return;
+    }
+
+    const fallbackWebUrl = `https://www.google.com/search?q=${encodeURIComponent(`define ${cleaned}`)}`;
+    const isSingleWord = !/\s/.test(cleaned);
+
+    if (isSingleWord) {
+      try {
+        const dictResp = await fetch(
+          `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleaned.toLowerCase())}`,
+          {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(4500),
+          }
+        );
+        if (dictResp.ok) {
+          const payload = (await dictResp.json()) as Array<{
+            word?: string;
+            phonetic?: string;
+            phonetics?: Array<{ text?: string }>;
+            sourceUrls?: string[];
+            meanings?: Array<{
+              partOfSpeech?: string;
+              definitions?: Array<{ definition?: string; example?: string }>;
+            }>;
+          }>;
+          const entry = Array.isArray(payload) ? payload[0] : undefined;
+          if (entry && Array.isArray(entry.meanings) && entry.meanings.length > 0) {
+            const phonetic =
+              entry.phonetic ||
+              entry.phonetics?.find((p) => typeof p.text === 'string' && p.text.trim())?.text ||
+              undefined;
+            const meanings = entry.meanings
+              .slice(0, 3)
+              .map((m) => ({
+                partOfSpeech: String(m.partOfSpeech || 'definition'),
+                definitions: (m.definitions || [])
+                  .filter((d) => typeof d.definition === 'string' && d.definition.trim())
+                  .slice(0, 3)
+                  .map((d) => ({
+                    definition: String(d.definition).trim(),
+                    example: d.example ? String(d.example).trim() : undefined,
+                  })),
+              }))
+              .filter((m) => m.definitions.length > 0);
+
+            if (meanings.length > 0) {
+              res.json({
+                word: entry.word || cleaned,
+                phonetic,
+                meanings,
+                source: 'Free Dictionary / Wiktionary',
+                sourceUrl:
+                  (Array.isArray(entry.sourceUrls) && entry.sourceUrls[0]) ||
+                  `https://en.wiktionary.org/wiki/${encodeURIComponent(cleaned.toLowerCase())}`,
+                found: true,
+              });
+              return;
+            }
+          }
+        }
+      } catch {
+        // Fall through to Wikipedia / web search fallback
+      }
+    }
+
+    try {
+      const wikiResp = await fetch(
+        `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(cleaned.replace(/\s+/g, '_'))}`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'Bookshelf-Reader/1.2',
+          },
+          signal: AbortSignal.timeout(4500),
+        }
+      );
+      if (wikiResp.ok) {
+        const wiki = (await wikiResp.json()) as {
+          title?: string;
+          type?: string;
+          description?: string;
+          extract?: string;
+          content_urls?: { desktop?: { page?: string } };
+        };
+        if (wiki.extract && wiki.type !== 'disambiguation') {
+          res.json({
+            word: wiki.title || cleaned,
+            phonetic: wiki.description || undefined,
+            meanings: [
+              {
+                partOfSpeech: 'reference',
+                definitions: [{ definition: wiki.extract.trim() }],
+              },
+            ],
+            source: 'Wikipedia',
+            sourceUrl:
+              wiki.content_urls?.desktop?.page ||
+              `https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(cleaned)}`,
+            found: true,
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fall through to external web search links
+    }
+
+    res.json({
+      word: cleaned,
+      meanings: [],
+      source: 'Web Search',
+      sourceUrl: fallbackWebUrl,
+      found: false,
+    });
+  });
+
   // =========================================================================
   // ADMIN API ROUTES (Strictly protected by VPN CIDR check + Admin role)
   // =========================================================================

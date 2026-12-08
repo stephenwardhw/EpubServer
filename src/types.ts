@@ -187,3 +187,21 @@ export interface InternetBookResult {
   publishedYear: string;
   downloadCount?: number;
 }
+
+export interface DictionaryMeaning {
+  partOfSpeech: string;
+  definitions: Array<{
+    definition: string;
+    example?: string;
+  }>;
+}
+
+export interface DictionaryLookupResult {
+  word: string;
+  phonetic?: string;
+  meanings: DictionaryMeaning[];
+  source: string;
+  sourceUrl: string;
+  found: boolean;
+}
+

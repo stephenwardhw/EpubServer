@@ -14,6 +14,7 @@ import {
   type AudioChapter,
   type AudioTrack,
   type Book,
+  type DictionaryLookupResult,
   type DuplicateGroup,
   type FacetItem,
   type InternetBookResult,
@@ -258,6 +259,10 @@ export async function fetchAudioChapters(
   tracks?: AudioTrack[];
 }> {
   return apiRequest(`/api/books/${bookId}/chapters`);
+}
+
+export async function lookupDictionaryWord(word: string): Promise<DictionaryLookupResult> {
+  return apiRequest<DictionaryLookupResult>(`/api/dictionary?word=${encodeURIComponent(word)}`);
 }
 
 export function buildBookDownloadFilename(book: Pick<Book, 'author' | 'title' | 'format'>): string {
