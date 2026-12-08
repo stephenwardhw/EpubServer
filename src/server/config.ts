@@ -87,7 +87,7 @@ export const config = {
     tlsRejectUnauthorized: process.env.SMTP_TLS_REJECT_UNAUTHORIZED !== 'false',
     user: (process.env.SMTP_USER || '').trim(),
     password: process.env.SMTP_PASSWORD || '',
-    from: (process.env.SMTP_FROM || '').trim() || 'Folio Book Server <noreply@example.com>',
+    from: (process.env.SMTP_FROM || '').trim() || 'Bookshelf <noreply@example.com>',
   },
   sessionSecret:
     process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16

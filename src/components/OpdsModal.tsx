@@ -38,7 +38,7 @@ export function OpdsModal({ meta, onClose }: OpdsModalProps) {
 
         <div className="p-6 space-y-5 text-sm">
           <p className="text-stone-600 dark:text-stone-300 leading-relaxed">
-            Folio publishes an OPDS 1.2 Atom catalog compatible with <strong>Moon+ Reader (Android)</strong>,{' '}
+            Bookshelf publishes an OPDS 1.2 Atom catalog compatible with <strong>Moon+ Reader (Android)</strong>,{' '}
             <strong>KOReader</strong>, <strong>PocketBook</strong>, and other cross-platform e-reader clients.
           </p>
 
@@ -90,7 +90,7 @@ export function OpdsModal({ meta, onClose }: OpdsModalProps) {
               <li>Open Moon+ Reader and select <strong>Net Library</strong> from the drawer.</li>
               <li>Tap <strong>Add New Catalog</strong> and paste the OPDS Catalog Endpoint above.</li>
               <li>
-                If private library mode is enabled, enter your Folio <strong>Reader</strong> or{' '}
+                If private library mode is enabled, enter your Bookshelf <strong>Reader</strong> or{' '}
                 <strong>Administrator</strong> username and password (HTTP Basic Auth).
               </li>
               <li>Browse All Books, Genres, or Authors and tap any EPUB or PDF to download directly to your shelf.</li>

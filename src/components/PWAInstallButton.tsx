@@ -40,7 +40,7 @@ export function PWAInstallButton() {
             <div className="w-full max-w-sm rounded-xl bg-[#FBF9F5] dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 p-6 shadow-xl space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <h3 className="font-serif text-lg font-semibold text-[#1C1917] dark:text-[#F5F2EB]">
-                  Install Folio on iPhone / iPad
+                  Install Bookshelf on iPhone / iPad
                 </h3>
                 <button
                   type="button"
@@ -58,7 +58,7 @@ export function PWAInstallButton() {
                 <li>
                   Scroll down and choose <strong>Add to Home Screen</strong>.
                 </li>
-                <li>Open Folio from your home screen for offline reading.</li>
+                <li>Open Bookshelf from your home screen for offline reading.</li>
               </ol>
               <button
                 type="button"

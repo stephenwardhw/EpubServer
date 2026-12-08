@@ -22,14 +22,20 @@ export function TopBar({
 }: TopBarProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-stone-200 dark:border-stone-800 bg-[#FBF9F5]/95 dark:bg-[#121110]/95 backdrop-blur-sm">
-      <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-        {/* Zone 1: Single text element wordmark */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
+        {/* Zone 1: Brand icon + single wordmark */}
         <button
           type="button"
           onClick={() => onNavigate('library')}
-          className="font-serif text-2xl font-semibold tracking-tight text-[#1C1917] dark:text-[#F5F2EB] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded-sm"
+          className="inline-flex items-center gap-2.5 font-serif text-2xl font-semibold tracking-tight text-[#1C1917] dark:text-[#F5F2EB] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded-sm"
         >
-          Folio
+          <img
+            src="/icon.svg"
+            alt=""
+            aria-hidden="true"
+            className="w-7 h-7 rounded-md shrink-0 ring-1 ring-stone-200/80 dark:ring-stone-700/80"
+          />
+          <span>Bookshelf</span>
         </button>
 
         {/* Zone 2: 4 single-line text navigation links */}

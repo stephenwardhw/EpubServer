@@ -61,18 +61,18 @@ export async function sendVerificationEmail(opts: {
     await transporter.sendMail({
       from: config.smtp.from,
       to: opts.to,
-      subject: 'Verify your Folio Book Server reader account',
+      subject: 'Verify your Bookshelf reader account',
       text: [
         `Hello ${opts.username},`,
         '',
-        'Please verify your email address to activate your Folio Book Server account:',
+        'Please verify your email address to activate your Bookshelf account:',
         opts.verifyUrl,
         '',
         'This verification link expires in 24 hours. If you did not register for an account, you can safely ignore this email.',
       ].join('\n'),
       html: `
         <div style="font-family: Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #1C1917; background: #FBF9F5; border: 1px solid #E7E5E4; border-radius: 8px;">
-          <h1 style="font-size: 22px; margin: 0 0 12px;">Folio Book Server</h1>
+          <h1 style="font-size: 22px; margin: 0 0 12px;">Bookshelf</h1>
           <p style="font-family: sans-serif; font-size: 14px; line-height: 1.6; color: #44403C;">
             Hello <strong>${safeUsername}</strong>,
           </p>
@@ -105,8 +105,8 @@ export async function sendSmtpTestEmail(to: string): Promise<void> {
   await transporter.sendMail({
     from: config.smtp.from,
     to,
-    subject: 'Folio Book Server — SMTP Configuration Test',
-    text: `Your Folio Book Server SMTP settings (${config.smtp.host}:${config.smtp.port}) are working properly.`,
+    subject: 'Bookshelf — SMTP Configuration Test',
+    text: `Your Bookshelf SMTP settings (${config.smtp.host}:${config.smtp.port}) are working properly.`,
   });
   logInfo('mail', `Sent SMTP test email to "${to}" via ${config.smtp.host}:${config.smtp.port}`);
 }

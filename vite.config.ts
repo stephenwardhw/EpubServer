@@ -21,8 +21,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Folio — Personal Book Server',
-          short_name: 'Folio',
+          name: 'Bookshelf — Personal Book Server',
+          short_name: 'Bookshelf',
           description:
             'Cross-platform EPUB, PDF, and audiobook server with built-in offline readers, OPDS feed, and library sync.',
           theme_color: '#FBF9F5',

@@ -285,7 +285,7 @@ async function buildArchitecturalMonographPdf(): Promise<Buffer> {
 
   for (const section of pagesContent) {
     const page = pdfDoc.addPage([612, 792]);
-    page.drawText('FOLIO ARCHIVAL MONOGRAPH · ARCHITECTURE', {
+    page.drawText('BOOKSHELF ARCHIVAL MONOGRAPH · ARCHITECTURE', {
       x: 64,
       y: 720,
       size: 9,

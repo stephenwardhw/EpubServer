@@ -1076,7 +1076,7 @@ export function PublicLibrary({
                 </div>
 
                 <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
-                  {selectedBook.description || 'Local volume indexed in the Folio archival catalog.'}
+                  {selectedBook.description || 'Local volume indexed in the Bookshelf archival catalog.'}
                 </p>
 
                 <dl className="grid grid-cols-2 gap-y-2 gap-x-4 pt-3 border-t border-stone-200 dark:border-stone-800 text-xs">
@@ -1254,7 +1254,7 @@ export function PublicLibrary({
       <footer className="border-t border-stone-200 dark:border-stone-800 py-6 px-6">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-stone-500 dark:text-stone-400">
           <div className="flex items-center gap-3">
-            <span className="font-serif text-sm text-[#1C1917] dark:text-[#F5F2EB]">Folio Book Server</span>
+            <span className="font-serif text-sm text-[#1C1917] dark:text-[#F5F2EB]">Bookshelf</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">Build {meta?.buildVersion || '1.2.0'}</span>
           </div>

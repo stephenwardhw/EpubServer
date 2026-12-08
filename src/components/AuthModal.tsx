@@ -125,7 +125,7 @@ export function AuthModal({
                   ? 'Initial Administrator Setup'
                   : mode === 'register'
                     ? 'Create Reader Account'
-                    : 'Sign In to Folio'}
+                    : 'Sign In to Bookshelf'}
             </h2>
           </div>
           <button

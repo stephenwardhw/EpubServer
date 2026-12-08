@@ -127,7 +127,7 @@ function wrapFeed(opts: {
   <id>${escapeXml(opts.id)}</id>
   <title>${escapeXml(opts.title)}</title>
   <updated>${new Date().toISOString()}</updated>
-  <author><name>Folio Book Server</name></author>
+  <author><name>Bookshelf</name></author>
   <link rel="self" href="${escapeXml(opts.selfHref)}" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
   <link rel="start" href="${escapeXml(opts.baseUrl)}/opds" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
   <link rel="search" href="${escapeXml(opts.baseUrl)}/opds/search.xml" type="application/opensearchdescription+xml"/>
@@ -141,7 +141,7 @@ export function createOpdsRouter(): express.Router {
   // Enforce Basic Auth when public catalog is closed
   router.use((req, res, next) => {
     if (!config.publicCatalogOpen && !req.user) {
-      res.setHeader('WWW-Authenticate', 'Basic realm="Folio OPDS Library"');
+      res.setHeader('WWW-Authenticate', 'Basic realm="Bookshelf OPDS Library"');
       res.status(401).send('Authentication required for OPDS catalog.');
       return;
     }
@@ -154,10 +154,10 @@ export function createOpdsRouter(): express.Router {
     const now = new Date().toISOString();
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
-  <id>urn:folio:root</id>
-  <title>Folio Book Server</title>
+  <id>urn:bookshelf:root</id>
+  <title>Bookshelf</title>
   <updated>${now}</updated>
-  <author><name>Folio Library</name></author>
+  <author><name>Bookshelf Library</name></author>
   <link rel="self" href="${escapeXml(baseUrl)}/opds" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
   <link rel="start" href="${escapeXml(baseUrl)}/opds" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
   <link rel="search" href="${escapeXml(baseUrl)}/opds/search.xml" type="application/opensearchdescription+xml"/>
@@ -212,8 +212,8 @@ export function createOpdsRouter(): express.Router {
     const baseUrl = getBaseUrl(req);
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
-  <ShortName>Folio Search</ShortName>
-  <Description>Search books in Folio by title, author, or genre.</Description>
+  <ShortName>Bookshelf Search</ShortName>
+  <Description>Search books in Bookshelf by title, author, or genre.</Description>
   <Url type="application/atom+xml;profile=opds-catalog;kind=acquisition" template="${escapeXml(baseUrl)}/opds/search?q={searchTerms}"/>
 </OpenSearchDescription>`;
     res.setHeader('Content-Type', 'application/opensearchdescription+xml; charset=utf-8');
@@ -226,8 +226,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
     res.send(
       wrapFeed({
-        id: 'urn:folio:books',
-        title: 'All Books — Folio',
+        id: 'urn:bookshelf:books',
+        title: 'All Books — Bookshelf',
         selfHref: `${baseUrl}/opds/books`,
         baseUrl,
         entriesXml: renderAcquisitionEntries(books, baseUrl),
@@ -245,8 +245,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
     res.send(
       wrapFeed({
-        id: 'urn:folio:audiobooks',
-        title: 'Audiobooks — Folio',
+        id: 'urn:bookshelf:audiobooks',
+        title: 'Audiobooks — Bookshelf',
         selfHref: `${baseUrl}/opds/audiobooks`,
         baseUrl,
         entriesXml: renderAcquisitionEntries(books, baseUrl),
@@ -260,8 +260,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
     res.send(
       wrapFeed({
-        id: 'urn:folio:recent',
-        title: 'Recent Additions — Folio',
+        id: 'urn:bookshelf:recent',
+        title: 'Recent Additions — Bookshelf',
         selfHref: `${baseUrl}/opds/recent`,
         baseUrl,
         entriesXml: renderAcquisitionEntries(books, baseUrl),
@@ -290,8 +290,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8');
     res.send(
       wrapFeed({
-        id: 'urn:folio:genres',
-        title: 'Genres — Folio',
+        id: 'urn:bookshelf:genres',
+        title: 'Genres — Bookshelf',
         selfHref: `${baseUrl}/opds/genres`,
         baseUrl,
         entriesXml: entries,
@@ -306,8 +306,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
     res.send(
       wrapFeed({
-        id: `urn:folio:genre:${genre}`,
-        title: `${genre} — Folio`,
+        id: `urn:bookshelf:genre:${genre}`,
+        title: `${genre} — Bookshelf`,
         selfHref: `${baseUrl}/opds/genres/${encodeURIComponent(genre)}`,
         baseUrl,
         entriesXml: renderAcquisitionEntries(books, baseUrl),
@@ -336,8 +336,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8');
     res.send(
       wrapFeed({
-        id: 'urn:folio:authors',
-        title: 'Authors — Folio',
+        id: 'urn:bookshelf:authors',
+        title: 'Authors — Bookshelf',
         selfHref: `${baseUrl}/opds/authors`,
         baseUrl,
         entriesXml: entries,
@@ -352,8 +352,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
     res.send(
       wrapFeed({
-        id: `urn:folio:author:${author}`,
-        title: `${author} — Folio`,
+        id: `urn:bookshelf:author:${author}`,
+        title: `${author} — Bookshelf`,
         selfHref: `${baseUrl}/opds/authors/${encodeURIComponent(author)}`,
         baseUrl,
         entriesXml: renderAcquisitionEntries(books, baseUrl),
@@ -382,8 +382,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8');
     res.send(
       wrapFeed({
-        id: 'urn:folio:series',
-        title: 'Series — Folio',
+        id: 'urn:bookshelf:series',
+        title: 'Series — Bookshelf',
         selfHref: `${baseUrl}/opds/series`,
         baseUrl,
         entriesXml: entries,
@@ -401,8 +401,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
     res.send(
       wrapFeed({
-        id: `urn:folio:series:${seriesName}`,
-        title: `${seriesName} — Reading Order — Folio`,
+        id: `urn:bookshelf:series:${seriesName}`,
+        title: `${seriesName} — Reading Order — Bookshelf`,
         selfHref: `${baseUrl}/opds/series/${encodeURIComponent(seriesName)}`,
         baseUrl,
         entriesXml: renderAcquisitionEntries(books, baseUrl),
@@ -423,8 +423,8 @@ export function createOpdsRouter(): express.Router {
     res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8');
     res.send(
       wrapFeed({
-        id: `urn:folio:search:${q}`,
-        title: `Search: ${q || 'All'} — Folio`,
+        id: `urn:bookshelf:search:${q}`,
+        title: `Search: ${q || 'All'} — Bookshelf`,
         selfHref: `${baseUrl}/opds/search?q=${encodeURIComponent(q)}`,
         baseUrl,
         entriesXml: renderAcquisitionEntries(books, baseUrl),
@@ -436,7 +436,7 @@ export function createOpdsRouter(): express.Router {
     if (!req.user) {
       const vpn = await getVpnStatus(req);
       if (!vpn.matchesVpnCidr) {
-        res.setHeader('WWW-Authenticate', 'Basic realm="Folio OPDS Library"');
+        res.setHeader('WWW-Authenticate', 'Basic realm="Bookshelf OPDS Library"');
         res.status(401).send('Reader sign-in required to download books outside the local VPN.');
         return;
       }

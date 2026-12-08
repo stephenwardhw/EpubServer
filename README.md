@@ -1,6 +1,6 @@
-# Folio Book Server
+# Bookshelf
 
-**Folio** is a self-hosted personal e-book and audiobook server with a built-in web reader, multi-track audiobook player, OPDS 1.2 feed for mobile e-reader apps, automated watch-folder ingestion, and VPN-aware administration.
+**Bookshelf** is a self-hosted personal e-book and audiobook server with a built-in web reader, multi-track audiobook player, OPDS 1.2 feed for mobile e-reader apps, automated watch-folder ingestion, and VPN-aware administration.
 
 ---
 
@@ -216,7 +216,7 @@ pm2 save
 
 ### Reverse Proxy Notes (Nginx / Caddy)
 
-When placing Folio behind a reverse proxy for HTTPS:
+When placing Bookshelf behind a reverse proxy for HTTPS:
 
 1. Keep `TRUST_PROXY="true"` and set `APP_URL="https://books.example.com"` in `.env`.
 2. Forward real client IP headers (`X-Forwarded-For`, `X-Forwarded-Proto`) so `ADMIN_VPN_STRICT` and download access checks evaluate the client's IP rather than `127.0.0.1`.

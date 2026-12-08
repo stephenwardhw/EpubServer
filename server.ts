@@ -1683,7 +1683,7 @@ async function startServer() {
   }
 
   httpServer.listen(config.port, '0.0.0.0', () => {
-    logInfo('server', `Folio Book Server v${config.buildVersion} listening on http://0.0.0.0:${config.port}`);
+    logInfo('server', `Bookshelf v${config.buildVersion} listening on http://0.0.0.0:${config.port}`);
     logInfo(
       'database',
       `Active driver: ${dbStatus.activeClient}${dbStatus.fallbackReason ? ` (${dbStatus.fallbackReason})` : ''}`
