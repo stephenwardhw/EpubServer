@@ -1,10 +1,11 @@
 import { CheckCircle2, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { fetchAuthStatus, fetchServerMeta, logoutAccount, verifyEmailToken } from './api';
+import { fetchAuthStatus, fetchServerMeta, flushQueuedOfflineProgress, logoutAccount, verifyEmailToken } from './api';
 import { AdminConsole } from './components/AdminConsole';
 import { AudioPlayerModal } from './components/AudioPlayerModal';
 import { AuthModal } from './components/AuthModal';
 import { EpubReaderModal } from './components/EpubReaderModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { OpdsModal } from './components/OpdsModal';
 import { PdfReaderModal } from './components/PdfReaderModal';
 import { PublicLibrary } from './components/PublicLibrary';
@@ -28,6 +29,7 @@ export default function App() {
   const [authReason, setAuthReason] = useState<string>('');
   const [authInitialError, setAuthInitialError] = useState<string>('');
   const [verificationNotice, setVerificationNotice] = useState<string>('');
+  const [syncBannerMessage, setSyncBannerMessage] = useState<string>('');
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   const openAuthModal = (mode?: 'login' | 'register' | 'setup-admin', reason = '', initialError = '') => {
@@ -104,6 +106,30 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    let bannerTimer: number | null = null;
+    const syncPending = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const flushed = await flushQueuedOfflineProgress();
+      if (flushed > 0) {
+        setRefreshSignal((s) => s + 1);
+        setSyncBannerMessage(
+          `Back online — synced reading progress for ${flushed} ${flushed === 1 ? 'book' : 'books'}.`
+        );
+        if (bannerTimer) window.clearTimeout(bannerTimer);
+        bannerTimer = window.setTimeout(() => setSyncBannerMessage(''), 4500);
+      }
+      void refreshMetaAndAuth();
+    };
+
+    void syncPending();
+    window.addEventListener('online', syncPending);
+    return () => {
+      window.removeEventListener('online', syncPending);
+      if (bannerTimer) window.clearTimeout(bannerTimer);
+    };
+  }, [refreshMetaAndAuth]);
 
   const navigate = (nextRoute: 'library' | 'admin') => {
     setRoute(nextRoute);
@@ -248,6 +274,7 @@ export default function App() {
           }}
         />
       )}
+      <OfflineIndicator syncBannerMessage={syncBannerMessage} />
     </div>
   );
 }

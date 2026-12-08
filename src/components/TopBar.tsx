@@ -1,4 +1,5 @@
 import type { User } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   activeRoute: 'library' | 'admin';
@@ -77,8 +78,9 @@ export function TopBar({
           </button>
         </nav>
 
-        {/* Zone 3: 1 primary action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Primary actions */}
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton />
           {user ? (
             <button
               type="button"

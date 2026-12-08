@@ -18,6 +18,7 @@ import {
   fetchAudioStreamUrl,
   saveReadingProgress,
 } from '../api';
+import { cacheAudioStreamInBackground } from '../offlineCache';
 import type { AudioChapter, AudioTrack, Book } from '../types';
 import { BookCover } from './BookCover';
 
@@ -182,6 +183,41 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
     audio.volume = volume;
     audio.muted = muted;
   }, [volume, muted, activeSrc]);
+
+  useEffect(() => {
+    if (loading || !activeSrc) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const controller = new AbortController();
+
+    void (async () => {
+      if (isMultiTrack && activeTrack) {
+        await cacheAudioStreamInBackground({
+          bookId: book.id,
+          url: activeTrack.streamUrl,
+          trackIndex: activeTrack.index,
+          signal: controller.signal,
+        });
+        const nextTrack = tracks[activeTrackIndex + 1];
+        if (nextTrack && !controller.signal.aborted) {
+          await cacheAudioStreamInBackground({
+            bookId: book.id,
+            url: nextTrack.streamUrl,
+            trackIndex: nextTrack.index,
+            signal: controller.signal,
+          });
+        }
+      } else if (!isMultiTrack && streamUrl) {
+        await cacheAudioStreamInBackground({
+          bookId: book.id,
+          url: streamUrl,
+          maxBytes: 150 * 1024 * 1024,
+          signal: controller.signal,
+        });
+      }
+    })();
+
+    return () => controller.abort();
+  }, [loading, activeSrc, isMultiTrack, activeTrack, tracks, activeTrackIndex, streamUrl, book.id]);
 
   useEffect(() => {
     if (sleepMinutes === 0) {

@@ -1,8 +1,10 @@
 import {
   BookOpen,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
+  HardDrive,
   Headphones,
   Lock,
   Moon,
@@ -13,7 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { clearReadingProgress, downloadBookFile, fetchBooks } from '../api';
+import { cacheBookForOffline, clearReadingProgress, downloadBookFile, fetchBooks } from '../api';
+import { useOfflineBookIds, useOnlineStatus } from '../hooks/usePWAInstall';
 import { isAudiobookFormat, type Book, type FacetItem, type ServerMeta, type User } from '../types';
 import { BookCover } from './BookCover';
 
@@ -76,6 +79,9 @@ export function PublicLibrary({
   const [currentPage, setCurrentPage] = useState(1);
   const [localRefresh, setLocalRefresh] = useState(0);
   const [clearingProgressId, setClearingProgressId] = useState<number | null>(null);
+  const [cachingBookId, setCachingBookId] = useState<number | null>(null);
+  const offlineBookIds = useOfflineBookIds();
+  const isOnline = useOnlineStatus();
 
   const genreBarRef = useRef<HTMLDivElement | null>(null);
   const genreMeasureRef = useRef<HTMLDivElement | null>(null);
@@ -892,6 +898,18 @@ export function PublicLibrary({
                             ? formatDuration(book.durationSeconds)
                             : formatBytes(book.fileSize)}
                         </span>
+                        {offlineBookIds.has(book.id) && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium"
+                              title="Cached in browser for offline reading"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              Offline
+                            </span>
+                          </>
+                        )}
                       </div>
                       {user && book.progress && (book.progress.percentage > 0 || book.progress.location) && (
                         <div className="pt-1.5 space-y-1">
@@ -1200,6 +1218,31 @@ export function PublicLibrary({
                       ? 'Sign in to Download'
                       : `Download ${selectedBook.format.toUpperCase()}`}
                   </button>
+                  {offlineBookIds.has(selectedBook.id) ? (
+                    <span className="px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" />
+                      Cached for Offline Reading
+                    </span>
+                  ) : (
+                    isOnline && (
+                      <button
+                        type="button"
+                        disabled={cachingBookId === selectedBook.id}
+                        onClick={async () => {
+                          setCachingBookId(selectedBook.id);
+                          try {
+                            await cacheBookForOffline(selectedBook);
+                          } finally {
+                            setCachingBookId(null);
+                          }
+                        }}
+                        className="px-4 py-2.5 text-sm font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                      >
+                        <HardDrive className="w-4 h-4" />
+                        {cachingBookId === selectedBook.id ? 'Caching...' : 'Save for Offline'}
+                      </button>
+                    )
+                  )}
                 </div>
               </div>
             </div>

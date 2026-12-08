@@ -1,4 +1,14 @@
 import {
+  applyPendingOfflineProgressToBooks,
+  cacheCurrentBookExplicitly,
+  canonicalContentUrl,
+  clearQueuedOfflineProgress,
+  getCachedBookContentResponse,
+  putBookContentResponseInCache,
+  queueOfflineProgress,
+  readPendingProgressMap,
+} from './offlineCache';
+import {
   AUDIOBOOK_FORMATS,
   type AdminOverview,
   type AudioChapter,
@@ -175,7 +185,14 @@ export async function fetchBooks(filters: {
   if (filters.series && filters.series !== 'all') params.set('series', filters.series);
   if (filters.format && filters.format !== 'all') params.set('format', filters.format);
   const qs = params.toString();
-  return apiRequest(`/api/books${qs ? `?${qs}` : ''}`);
+  const data = await apiRequest<{
+    books: Book[];
+    facets: { genres: FacetItem[]; authors: FacetItem[]; series: FacetItem[] };
+  }>(`/api/books${qs ? `?${qs}` : ''}`);
+  return {
+    ...data,
+    books: applyPendingOfflineProgressToBooks(data.books),
+  };
 }
 
 async function parseBinaryError(resp: Response, fallback: string): Promise<Error & { status?: number }> {
@@ -196,16 +213,40 @@ export async function fetchBookBinary(bookId: number): Promise<ArrayBuffer> {
   if (authToken) {
     headers.set('Authorization', `Bearer ${authToken}`);
   }
-  const resp = await fetch(`/api/books/${bookId}/content`, { headers });
-  if (!resp.ok) {
+  try {
+    const resp = await fetch(canonicalContentUrl(bookId), { headers });
+    if (resp.ok) {
+      await putBookContentResponseInCache(bookId, resp);
+      return resp.arrayBuffer();
+    }
+    if (resp.status >= 500) {
+      const cached = await getCachedBookContentResponse(bookId);
+      if (cached) return cached.arrayBuffer();
+    }
     throw await parseBinaryError(resp, 'Unable to load book content');
+  } catch (err) {
+    if (err instanceof Error && 'status' in err && typeof err.status === 'number' && err.status < 500) {
+      throw err;
+    }
+    const cached = await getCachedBookContentResponse(bookId);
+    if (cached) {
+      return cached.arrayBuffer();
+    }
+    throw err instanceof Error ? err : new Error('Unable to load book content while offline.');
   }
-  return resp.arrayBuffer();
 }
 
 export async function fetchAudioStreamUrl(bookId: number): Promise<string> {
-  const res = await apiRequest<{ url: string }>(`/api/books/${bookId}/stream-ticket`);
-  return res.url;
+  try {
+    const res = await apiRequest<{ url: string }>(`/api/books/${bookId}/stream-ticket`);
+    return res.url;
+  } catch (err) {
+    const cached = await getCachedBookContentResponse(bookId);
+    if (cached) {
+      return canonicalContentUrl(bookId);
+    }
+    throw err;
+  }
 }
 
 export async function fetchAudioChapters(
@@ -259,19 +300,56 @@ export async function downloadBookFile(book: Book): Promise<void> {
 }
 
 export async function saveReadingProgress(bookId: number, location: string, percentage: number): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    queueOfflineProgress(bookId, location, percentage);
+    return;
+  }
   try {
     await apiRequest(`/api/books/${bookId}/progress`, {
       method: 'POST',
       body: JSON.stringify({ location, percentage }),
     });
+    clearQueuedOfflineProgress(bookId);
   } catch (err) {
     const status = (err as { status?: number })?.status;
-    if (status === 401) return;
-    throw err;
+    if (status === 401 || status === 403 || status === 404) return;
+    // Network drop or transient server error: queue progress locally to sync when back online
+    queueOfflineProgress(bookId, location, percentage);
   }
 }
 
+export async function flushQueuedOfflineProgress(): Promise<number> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+  const entries = Object.values(readPendingProgressMap());
+  if (entries.length === 0) return 0;
+
+  let flushed = 0;
+  for (const entry of entries) {
+    try {
+      await apiRequest(`/api/books/${entry.bookId}/progress`, {
+        method: 'POST',
+        body: JSON.stringify({ location: entry.location, percentage: entry.percentage }),
+      });
+      clearQueuedOfflineProgress(entry.bookId);
+      flushed += 1;
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403 || status === 404) {
+        clearQueuedOfflineProgress(entry.bookId);
+      } else {
+        break;
+      }
+    }
+  }
+  return flushed;
+}
+
+export async function cacheBookForOffline(book: Book, signal?: AbortSignal): Promise<boolean> {
+  return cacheCurrentBookExplicitly(book, authToken, signal);
+}
+
 export async function clearReadingProgress(bookId: number): Promise<void> {
+  clearQueuedOfflineProgress(bookId);
   await apiRequest(`/api/books/${bookId}/progress`, { method: 'DELETE' });
 }
 
