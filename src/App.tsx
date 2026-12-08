@@ -1,6 +1,7 @@
 import { CheckCircle2, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { fetchAuthStatus, fetchServerMeta, flushQueuedOfflineProgress, logoutAccount, verifyEmailToken } from './api';
+import { AboutModal } from './components/AboutModal';
 import { AdminConsole } from './components/AdminConsole';
 import { AudioPlayerModal } from './components/AudioPlayerModal';
 import { AuthModal } from './components/AuthModal';
@@ -25,6 +26,7 @@ export default function App() {
 
   const [activeBook, setActiveBook] = useState<Book | null>(null);
   const [showOpdsModal, setShowOpdsModal] = useState(false);
+  const [showAboutModal, setShowAboutModal] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'setup-admin' | null>(null);
   const [authReason, setAuthReason] = useState<string>('');
   const [authInitialError, setAuthInitialError] = useState<string>('');
@@ -163,6 +165,7 @@ export default function App() {
         onScrollToSection={scrollToSection}
         onOpenOpds={() => setShowOpdsModal(true)}
         onOpenAuth={() => openAuthModal()}
+        onOpenAbout={() => setShowAboutModal(true)}
         onSignOut={handleSignOut}
         user={user}
       />
@@ -250,6 +253,10 @@ export default function App() {
       )}
 
       {showOpdsModal && <OpdsModal meta={meta} onClose={() => setShowOpdsModal(false)} />}
+
+      {showAboutModal && (
+        <AboutModal buildVersion={meta?.buildVersion || '1.2.0'} onClose={() => setShowAboutModal(false)} />
+      )}
 
       {authModalMode && (
         <AuthModal

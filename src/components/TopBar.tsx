@@ -1,3 +1,4 @@
+import { BookOpen } from 'lucide-react';
 import type { User } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -7,6 +8,7 @@ interface TopBarProps {
   onScrollToSection: (sectionId: string) => void;
   onOpenOpds: () => void;
   onOpenAuth: () => void;
+  onOpenAbout: () => void;
   onSignOut: () => void;
   user: User | null;
 }
@@ -17,6 +19,7 @@ export function TopBar({
   onScrollToSection,
   onOpenOpds,
   onOpenAuth,
+  onOpenAbout,
   onSignOut,
   user,
 }: TopBarProps) {
@@ -84,7 +87,7 @@ export function TopBar({
           </button>
         </nav>
 
-        {/* Zone 3: Primary actions */}
+        {/* Zone 3: Primary actions + top-right About book icon */}
         <div className="flex items-center gap-2 shrink-0">
           <PWAInstallButton />
           {user ? (
@@ -105,6 +108,15 @@ export function TopBar({
               Sign In
             </button>
           )}
+          <button
+            type="button"
+            onClick={onOpenAbout}
+            title="About Bookshelf"
+            aria-label="About Bookshelf"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-stone-300 dark:border-stone-700 text-[#9A3412] dark:text-[#FDBA74] hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors shrink-0 cursor-pointer"
+          >
+            <BookOpen className="w-4 h-4" />
+          </button>
         </div>
       </div>
     </header>

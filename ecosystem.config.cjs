@@ -22,7 +22,7 @@ if (process.env.PORT) {
 module.exports = {
   apps: [
     {
-      name: 'folio-book-server',
+      name: `bookshelf-v${buildVersion}`,
       script: 'node_modules/tsx/dist/cli.mjs',
       args: 'server.ts',
       cwd: __dirname,

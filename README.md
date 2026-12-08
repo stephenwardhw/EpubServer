@@ -150,7 +150,7 @@ In **Admin Console**:
 
 The repository includes an `ecosystem.config.cjs` configured for production deployment:
 
-- App name: `folio-book-server`
+- App name: `bookshelf-v<BUILD_VERSION>` (for example, `bookshelf-v1.2.0` shown in `pm2 list`)
 - Entry script: `node_modules/tsx/dist/cli.mjs server.ts`
 - Mode: `fork` with **`instances: 1`** (single instance is required so the background watch-folder worker thread, SQLite connections, and in-memory signed stream tickets stay consistent)
 - Memory guard: `max_memory_restart: '512M'`
@@ -175,24 +175,24 @@ pm2 start ecosystem.config.cjs
 ### Common PM2 Commands
 
 ```bash
-# View process status, uptime, CPU, and memory
-pm2 status
+# View process status, build version name, uptime, CPU, and memory
+pm2 list
 
 # Stream combined stdout/stderr logs
-pm2 logs folio-book-server
+pm2 logs ecosystem.config.cjs
 
 # Show last 200 log lines without streaming
-pm2 logs folio-book-server --lines 200 --nostream
+pm2 logs ecosystem.config.cjs --lines 200 --nostream
 
 # Monitor live resource usage
 pm2 monit
 
 # Restart after changing .env or rebuilding ./dist
-pm2 restart folio-book-server --update-env
+pm2 restart ecosystem.config.cjs --update-env
 
 # Stop or remove from PM2 process list
-pm2 stop folio-book-server
-pm2 delete folio-book-server
+pm2 stop ecosystem.config.cjs
+pm2 delete ecosystem.config.cjs
 ```
 
 ### Updating an Existing PM2 Deployment
@@ -201,7 +201,7 @@ pm2 delete folio-book-server
 git pull
 npm install
 npm run build
-pm2 restart folio-book-server --update-env
+pm2 restart ecosystem.config.cjs --update-env
 ```
 
 ### Auto-Start on System Reboot

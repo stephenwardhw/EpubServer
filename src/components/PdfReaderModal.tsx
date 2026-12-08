@@ -21,7 +21,9 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const flipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const manualLayoutRef = useRef(false);
-  const swipeStartRef = useRef<{ x: number; y: number; time: number; pointerId: number } | null>(null);
+  const swipeStartRef = useRef<{ x: number; y: number; time: number; pointerId: number; pointerType: string } | null>(null);
+  const touchSwipeRef = useRef<{ id: number; startX: number; startY: number; lastX: number; lastY: number; time: number } | null>(null);
+  const lastSwipeAtRef = useRef<number>(0);
   const suppressClickUntilRef = useRef<number>(0);
   const isSignedInRef = useRef(isSignedIn);
   isSignedInRef.current = isSignedIn;
@@ -242,6 +244,33 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
     return () => window.removeEventListener('keydown', onKey);
   }, [goToPage, onClose]);
 
+  useEffect(() => {
+    const onWindowPointerUp = (e: PointerEvent) => {
+      const start = swipeStartRef.current;
+      if (!start || start.pointerId !== e.pointerId) return;
+      swipeStartRef.current = null;
+      if (loading || error) return;
+      const container = stageContainerRef.current;
+      if (container && container.scrollWidth > container.clientWidth + 4) {
+        return;
+      }
+      const dx = e.clientX - start.x;
+      const dy = e.clientY - start.y;
+      const elapsed = Date.now() - start.time;
+      const minDist = start.pointerType === 'mouse' ? 40 : 32;
+      if (elapsed < 1000 && Math.abs(dx) >= minDist && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        const now = Date.now();
+        if (now - lastSwipeAtRef.current < 350) return;
+        lastSwipeAtRef.current = now;
+        suppressClickUntilRef.current = now + 550;
+        if (dx < 0) goToPage('prev');
+        else goToPage('next');
+      }
+    };
+    window.addEventListener('pointerup', onWindowPointerUp);
+    return () => window.removeEventListener('pointerup', onWindowPointerUp);
+  }, [error, goToPage, loading]);
+
   const canGoPrev = leftPageNum > 1;
   const canGoNext = twoPageView ? leftPageNum + 2 <= totalPages : leftPageNum < totalPages;
 
@@ -339,8 +368,15 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
       <div
         ref={stageContainerRef}
         onPointerDown={(e) => {
-          if (!e.isPrimary || e.pointerType === 'mouse') return;
-          swipeStartRef.current = { x: e.clientX, y: e.clientY, time: Date.now(), pointerId: e.pointerId };
+          if (!e.isPrimary) return;
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          swipeStartRef.current = {
+            x: e.clientX,
+            y: e.clientY,
+            time: Date.now(),
+            pointerId: e.pointerId,
+            pointerType: e.pointerType || 'mouse',
+          };
         }}
         onPointerUp={(e) => {
           const start = swipeStartRef.current;
@@ -348,20 +384,73 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           if (!start || start.pointerId !== e.pointerId || loading || error) return;
           const container = stageContainerRef.current;
           if (container && container.scrollWidth > container.clientWidth + 4) {
-            // Allow horizontal panning when zoomed in
             return;
           }
           const dx = e.clientX - start.x;
           const dy = e.clientY - start.y;
           const elapsed = Date.now() - start.time;
-          if (elapsed < 800 && Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-            suppressClickUntilRef.current = Date.now() + 450;
+          const minDist = start.pointerType === 'mouse' ? 40 : 32;
+          if (elapsed < 1000 && Math.abs(dx) >= minDist && Math.abs(dx) > Math.abs(dy) * 1.15) {
+            const now = Date.now();
+            if (now - lastSwipeAtRef.current < 350) return;
+            lastSwipeAtRef.current = now;
+            suppressClickUntilRef.current = now + 550;
             if (dx < 0) goToPage('prev');
             else goToPage('next');
           }
         }}
         onPointerCancel={() => {
           swipeStartRef.current = null;
+        }}
+        onTouchStart={(e) => {
+          if (e.touches.length !== 1) {
+            touchSwipeRef.current = null;
+            return;
+          }
+          const t = e.touches[0];
+          touchSwipeRef.current = {
+            id: t.identifier,
+            startX: t.clientX,
+            startY: t.clientY,
+            lastX: t.clientX,
+            lastY: t.clientY,
+            time: Date.now(),
+          };
+        }}
+        onTouchMove={(e) => {
+          const active = touchSwipeRef.current;
+          if (!active) return;
+          const t = Array.from(e.touches).find((item) => item.identifier === active.id) || e.touches[0];
+          if (!t) return;
+          active.lastX = t.clientX;
+          active.lastY = t.clientY;
+        }}
+        onTouchEnd={(e) => {
+          const active = touchSwipeRef.current;
+          touchSwipeRef.current = null;
+          if (!active || loading || error) return;
+          const container = stageContainerRef.current;
+          if (container && container.scrollWidth > container.clientWidth + 4) {
+            return;
+          }
+          const t =
+            Array.from(e.changedTouches).find((item) => item.identifier === active.id) || e.changedTouches[0];
+          const endX = t ? t.clientX : active.lastX;
+          const endY = t ? t.clientY : active.lastY;
+          const dx = endX - active.startX;
+          const dy = endY - active.startY;
+          const elapsed = Date.now() - active.time;
+          if (elapsed < 1000 && Math.abs(dx) >= 32 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+            const now = Date.now();
+            if (now - lastSwipeAtRef.current < 350) return;
+            lastSwipeAtRef.current = now;
+            suppressClickUntilRef.current = now + 550;
+            if (dx < 0) goToPage('prev');
+            else goToPage('next');
+          }
+        }}
+        onTouchCancel={() => {
+          touchSwipeRef.current = null;
         }}
         onClick={(e) => {
           if (loading || error) return;
@@ -372,7 +461,9 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           if (relX < 0.5) goToPage('prev');
           else goToPage('next');
         }}
-        className="flex-1 min-h-0 min-w-0 overflow-auto overscroll-contain flex p-2 sm:p-6 select-none touch-pan-y"
+        className={`flex-1 min-h-0 min-w-0 overflow-auto overscroll-contain flex p-2 sm:p-6 select-none ${
+          userZoom <= 1 ? 'touch-none' : 'touch-pan-x touch-pan-y'
+        }`}
       >
         {loading ? (
           <div className="my-auto text-sm text-stone-300">Rendering PDF document...</div>

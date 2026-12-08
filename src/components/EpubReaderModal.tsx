@@ -211,7 +211,8 @@ function applyTypographyToDocument(doc: Document, settings: ReaderTypographySett
       font-size: ${settings.fontSize}px !important;
       line-height: ${lineHeightStr} !important;
       -webkit-touch-callout: none !important;
-      touch-action: pan-y !important;
+      touch-action: none !important;
+      overscroll-behavior-x: contain !important;
       ${fontCss ? `font-family: ${fontCss} !important;` : ''}
     }
     ${fontCss ? `p, div, span, li, blockquote, dd, dt, td, th, em, strong, a { font-family: ${fontCss} !important; }` : ''}
@@ -449,7 +450,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   lookupExpandedRef.current = lookupExpanded;
   const suppressClickUntilRef = useRef<number>(0);
   const ignoreSelectionChangeUntilRef = useRef<number>(0);
+  const lastSwipeAtRef = useRef<number>(0);
   const outerSwipeRef = useRef<{ x: number; y: number; time: number; pointerId: number } | null>(null);
+  const outerTouchRef = useRef<{ id: number; startX: number; startY: number; lastX: number; lastY: number; time: number } | null>(null);
 
   const dismissSelectionMenu = useCallback(() => {
     setSelectionMenu(null);
@@ -695,10 +698,31 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           let pressActive = false;
           let longPressTriggered = false;
           let swipeTriggered = false;
+          let pressStartInnerX = 0;
+          let pressStartInnerY = 0;
           let pressStartX = 0;
           let pressStartY = 0;
+          let pressLastX = 0;
+          let pressLastY = 0;
           let pressStartTime = 0;
           let pressPointerType = 'mouse';
+          let activePointerId: number | null = null;
+
+          let touchSwipeId: number | null = null;
+          let touchStartX = 0;
+          let touchStartY = 0;
+          let touchLastX = 0;
+          let touchLastY = 0;
+          let touchStartTime = 0;
+
+          const toViewportCoords = (clientX: number, clientY: number) => {
+            const frameEl = win?.frameElement as HTMLElement | null;
+            const rect = frameEl?.getBoundingClientRect();
+            return {
+              x: (rect ? rect.left : 0) + clientX,
+              y: (rect ? rect.top : 0) + clientY,
+            };
+          };
 
           const clearPress = () => {
             if (pressTimer) {
@@ -706,6 +730,40 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               pressTimer = null;
             }
             pressActive = false;
+          };
+
+          const triggerSwipeTurn = (dx: number, dy: number, elapsed: number, pointerType: string): boolean => {
+            const minDistance = pointerType === 'mouse' ? 45 : 32;
+            const maxDuration = pointerType === 'mouse' ? 650 : 1000;
+            const slopeRatio = pointerType === 'mouse' ? 1.35 : 1.1;
+
+            if (elapsed >= maxDuration || Math.abs(dx) < minDistance || Math.abs(dx) <= Math.abs(dy) * slopeRatio) {
+              return false;
+            }
+
+            const now = Date.now();
+            if (now - lastSwipeAtRef.current < 350) {
+              return true;
+            }
+            lastSwipeAtRef.current = now;
+            swipeTriggered = true;
+            suppressClickUntilRef.current = now + 600;
+            ignoreSelectionChangeUntilRef.current = now + 500;
+
+            try {
+              win.getSelection?.()?.removeAllRanges();
+            } catch {
+              // Ignore selection clear error
+            }
+            if (selectionMenuRef.current) {
+              dismissSelectionMenu();
+            }
+            if (dx < 0) {
+              turnPageRef.current('prev');
+            } else {
+              turnPageRef.current('next');
+            }
+            return true;
           };
 
           const handleLongPressFire = () => {
@@ -716,7 +774,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             suppressClickUntilRef.current = Date.now() + 850;
             ignoreSelectionChangeUntilRef.current = Date.now() + 450;
 
-            const hit = selectWordAtPoint(doc, win, pressStartX, pressStartY);
+            const hit = selectWordAtPoint(doc, win, pressStartInnerX, pressStartInnerY);
             if (!hit) return;
 
             const viewerEl = viewerRef.current;
@@ -751,52 +809,163 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               return;
             }
             clearPress();
+            const vp = toViewportCoords(e.clientX, e.clientY);
             pressActive = true;
             longPressTriggered = false;
             swipeTriggered = false;
-            pressStartX = e.clientX;
-            pressStartY = e.clientY;
+            activePointerId = e.pointerId;
+            pressStartInnerX = e.clientX;
+            pressStartInnerY = e.clientY;
+            pressStartX = vp.x;
+            pressStartY = vp.y;
+            pressLastX = vp.x;
+            pressLastY = vp.y;
             pressStartTime = Date.now();
             pressPointerType = e.pointerType || 'mouse';
             pressTimer = setTimeout(handleLongPressFire, 420);
           };
 
           const onPointerMove = (e: PointerEvent) => {
-            if (!pressActive) return;
-            if (Math.hypot(e.clientX - pressStartX, e.clientY - pressStartY) > 12) {
+            if (activePointerId !== null && e.pointerId !== activePointerId) return;
+            const vp = toViewportCoords(e.clientX, e.clientY);
+            pressLastX = vp.x;
+            pressLastY = vp.y;
+            if (pressActive && Math.hypot(vp.x - pressStartX, vp.y - pressStartY) > 12) {
               clearPress();
             }
           };
 
-          const onPointerUp = (e: PointerEvent) => {
+          const finishPointerGesture = (endX: number, endY: number) => {
             const wasLongPress = longPressTriggered;
+            const startTime = pressStartTime;
+            const pType = pressPointerType;
             clearPress();
-            if (wasLongPress || pressStartTime === 0) return;
-
-            if (pressPointerType !== 'mouse') {
-              const dx = e.clientX - pressStartX;
-              const dy = e.clientY - pressStartY;
-              const elapsed = Date.now() - pressStartTime;
-              if (elapsed < 800 && Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-                swipeTriggered = true;
-                suppressClickUntilRef.current = Date.now() + 500;
-                ignoreSelectionChangeUntilRef.current = Date.now() + 300;
-                if (selectionMenuRef.current) {
-                  dismissSelectionMenu();
-                }
-                if (dx < 0) {
-                  turnPageRef.current('prev');
-                } else {
-                  turnPageRef.current('next');
-                }
-              }
-            }
+            activePointerId = null;
             pressStartTime = 0;
+            if (wasLongPress || startTime === 0) return;
+
+            triggerSwipeTurn(endX - pressStartX, endY - pressStartY, Date.now() - startTime, pType);
+          };
+
+          const onPointerUp = (e: PointerEvent) => {
+            if (activePointerId !== null && e.pointerId !== activePointerId) return;
+            const vp = toViewportCoords(e.clientX, e.clientY);
+            finishPointerGesture(vp.x, vp.y);
+          };
+
+          const onParentWindowPointerUp = (e: PointerEvent) => {
+            if (activePointerId === null || e.pointerId !== activePointerId) return;
+            finishPointerGesture(e.clientX, e.clientY);
           };
 
           const onPointerCancel = () => {
+            const startTime = pressStartTime;
+            const pType = pressPointerType;
+            const dx = pressLastX - pressStartX;
+            const dy = pressLastY - pressStartY;
             clearPress();
+            activePointerId = null;
             pressStartTime = 0;
+            if (!longPressTriggered && startTime > 0 && pType !== 'mouse') {
+              triggerSwipeTurn(dx, dy, Date.now() - startTime, pType);
+            }
+          };
+
+          const onTouchStart = (e: TouchEvent) => {
+            if (e.touches.length !== 1) {
+              touchSwipeId = null;
+              clearPress();
+              return;
+            }
+            const t = e.touches[0];
+            const target = e.target as HTMLElement | null;
+            if (target?.closest?.('a, button, input, select, textarea, summary, [role="button"]')) {
+              return;
+            }
+            const vp = toViewportCoords(t.clientX, t.clientY);
+            touchSwipeId = t.identifier;
+            touchStartX = vp.x;
+            touchStartY = vp.y;
+            touchLastX = vp.x;
+            touchLastY = vp.y;
+            touchStartTime = Date.now();
+            if (!pressActive && pressStartTime === 0) {
+              longPressTriggered = false;
+              swipeTriggered = false;
+              pressActive = true;
+              pressStartInnerX = t.clientX;
+              pressStartInnerY = t.clientY;
+              pressStartX = vp.x;
+              pressStartY = vp.y;
+              pressLastX = vp.x;
+              pressLastY = vp.y;
+              pressStartTime = touchStartTime;
+              pressPointerType = 'touch';
+              pressTimer = setTimeout(handleLongPressFire, 420);
+            }
+          };
+
+          const onTouchMove = (e: TouchEvent) => {
+            if (touchSwipeId === null) return;
+            const t = Array.from(e.touches).find((item) => item.identifier === touchSwipeId) || e.touches[0];
+            if (!t) return;
+            const vp = toViewportCoords(t.clientX, t.clientY);
+            touchLastX = vp.x;
+            touchLastY = vp.y;
+            const dx = vp.x - touchStartX;
+            const dy = vp.y - touchStartY;
+            if (Math.hypot(dx, dy) > 12) {
+              clearPress();
+            }
+            if (e.cancelable && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+              e.preventDefault();
+            }
+          };
+
+          const onTouchEnd = (e: TouchEvent) => {
+            clearPress();
+            if (touchSwipeId !== null && touchStartTime > 0 && !longPressTriggered) {
+              const t =
+                Array.from(e.changedTouches).find((item) => item.identifier === touchSwipeId) ||
+                e.changedTouches[0];
+              const vp = t ? toViewportCoords(t.clientX, t.clientY) : { x: touchLastX, y: touchLastY };
+              const didSwipe = triggerSwipeTurn(
+                vp.x - touchStartX,
+                vp.y - touchStartY,
+                Date.now() - touchStartTime,
+                'touch'
+              );
+              touchSwipeId = null;
+              touchStartTime = 0;
+              if (didSwipe) return;
+            }
+            touchSwipeId = null;
+            touchStartTime = 0;
+
+            if (longPressTriggered || swipeTriggered || Date.now() < ignoreSelectionChangeUntilRef.current) return;
+            if (touchTimer) clearTimeout(touchTimer);
+            touchTimer = setTimeout(() => inspectSelectionFromContents(contents), 140);
+          };
+
+          const onTouchCancel = () => {
+            clearPress();
+            if (touchSwipeId !== null && touchStartTime > 0 && !longPressTriggered) {
+              triggerSwipeTurn(
+                touchLastX - touchStartX,
+                touchLastY - touchStartY,
+                Date.now() - touchStartTime,
+                'touch'
+              );
+            }
+            touchSwipeId = null;
+            touchStartTime = 0;
+          };
+
+          const onDragStart = (e: DragEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (!target?.closest?.('a, input, textarea')) {
+              e.preventDefault();
+            }
           };
 
           const onContextMenu = (e: MouseEvent) => {
@@ -809,12 +978,6 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             if (longPressTriggered || swipeTriggered || Date.now() < ignoreSelectionChangeUntilRef.current) return;
             if (mouseTimer) clearTimeout(mouseTimer);
             mouseTimer = setTimeout(() => inspectSelectionFromContents(contents), 25);
-          };
-          const onTouchEnd = () => {
-            clearPress();
-            if (longPressTriggered || swipeTriggered || Date.now() < ignoreSelectionChangeUntilRef.current) return;
-            if (touchTimer) clearTimeout(touchTimer);
-            touchTimer = setTimeout(() => inspectSelectionFromContents(contents), 140);
           };
           const onSelectionChange = () => {
             if (Date.now() < ignoreSelectionChangeUntilRef.current) return;
@@ -829,10 +992,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           doc.addEventListener('pointermove', onPointerMove);
           doc.addEventListener('pointerup', onPointerUp);
           doc.addEventListener('pointercancel', onPointerCancel);
+          doc.addEventListener('touchstart', onTouchStart, { passive: true });
+          doc.addEventListener('touchmove', onTouchMove, { passive: false });
+          doc.addEventListener('touchend', onTouchEnd);
+          doc.addEventListener('touchcancel', onTouchCancel);
+          doc.addEventListener('dragstart', onDragStart);
           doc.addEventListener('contextmenu', onContextMenu);
           doc.addEventListener('mouseup', onMouseUp);
-          doc.addEventListener('touchend', onTouchEnd);
           doc.addEventListener('selectionchange', onSelectionChange);
+          window.addEventListener('pointerup', onParentWindowPointerUp);
 
           cleanupContentListeners.push(() => {
             clearPress();
@@ -843,10 +1011,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             doc.removeEventListener('pointermove', onPointerMove);
             doc.removeEventListener('pointerup', onPointerUp);
             doc.removeEventListener('pointercancel', onPointerCancel);
+            doc.removeEventListener('touchstart', onTouchStart);
+            doc.removeEventListener('touchmove', onTouchMove);
+            doc.removeEventListener('touchend', onTouchEnd);
+            doc.removeEventListener('touchcancel', onTouchCancel);
+            doc.removeEventListener('dragstart', onDragStart);
             doc.removeEventListener('contextmenu', onContextMenu);
             doc.removeEventListener('mouseup', onMouseUp);
-            doc.removeEventListener('touchend', onTouchEnd);
             doc.removeEventListener('selectionchange', onSelectionChange);
+            window.removeEventListener('pointerup', onParentWindowPointerUp);
           });
         });
 
@@ -1765,7 +1938,8 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
 
         <div
           onPointerDown={(e) => {
-            if (!e.isPrimary || e.pointerType === 'mouse') return;
+            if (!e.isPrimary) return;
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
             outerSwipeRef.current = { x: e.clientX, y: e.clientY, time: Date.now(), pointerId: e.pointerId };
           }}
           onPointerUp={(e) => {
@@ -1775,8 +1949,14 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             const dx = e.clientX - start.x;
             const dy = e.clientY - start.y;
             const elapsed = Date.now() - start.time;
-            if (elapsed < 800 && Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-              suppressClickUntilRef.current = Date.now() + 450;
+            const minDistance = e.pointerType === 'mouse' ? 45 : 32;
+            const maxDuration = e.pointerType === 'mouse' ? 650 : 1000;
+            const slopeRatio = e.pointerType === 'mouse' ? 1.35 : 1.1;
+            if (elapsed < maxDuration && Math.abs(dx) >= minDistance && Math.abs(dx) > Math.abs(dy) * slopeRatio) {
+              const now = Date.now();
+              if (now - lastSwipeAtRef.current < 350) return;
+              lastSwipeAtRef.current = now;
+              suppressClickUntilRef.current = now + 600;
               if (selectionMenu) dismissSelectionMenu();
               if (dx < 0) turnPage('prev');
               else turnPage('next');
@@ -1784,6 +1964,53 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           }}
           onPointerCancel={() => {
             outerSwipeRef.current = null;
+          }}
+          onTouchStart={(e) => {
+            if (e.touches.length !== 1) {
+              outerTouchRef.current = null;
+              return;
+            }
+            const t = e.touches[0];
+            outerTouchRef.current = {
+              id: t.identifier,
+              startX: t.clientX,
+              startY: t.clientY,
+              lastX: t.clientX,
+              lastY: t.clientY,
+              time: Date.now(),
+            };
+          }}
+          onTouchMove={(e) => {
+            const active = outerTouchRef.current;
+            if (!active) return;
+            const t = Array.from(e.touches).find((item) => item.identifier === active.id) || e.touches[0];
+            if (!t) return;
+            active.lastX = t.clientX;
+            active.lastY = t.clientY;
+          }}
+          onTouchEnd={(e) => {
+            const active = outerTouchRef.current;
+            outerTouchRef.current = null;
+            if (!active || loading || error) return;
+            const t =
+              Array.from(e.changedTouches).find((item) => item.identifier === active.id) || e.changedTouches[0];
+            const endX = t ? t.clientX : active.lastX;
+            const endY = t ? t.clientY : active.lastY;
+            const dx = endX - active.startX;
+            const dy = endY - active.startY;
+            const elapsed = Date.now() - active.time;
+            if (elapsed < 1000 && Math.abs(dx) >= 32 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+              const now = Date.now();
+              if (now - lastSwipeAtRef.current < 350) return;
+              lastSwipeAtRef.current = now;
+              suppressClickUntilRef.current = now + 600;
+              if (selectionMenu) dismissSelectionMenu();
+              if (dx < 0) turnPage('prev');
+              else turnPage('next');
+            }
+          }}
+          onTouchCancel={() => {
+            outerTouchRef.current = null;
           }}
           onClick={(e) => {
             if (loading || error) return;
@@ -1798,7 +2025,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             if (relX < 0.5) turnPage('prev');
             else turnPage('next');
           }}
-          className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative px-1.5 py-1.5 sm:px-4 sm:py-3 md:px-10 md:py-4 select-none touch-pan-y"
+          className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative px-1.5 py-1.5 sm:px-4 sm:py-3 md:px-10 md:py-4 select-none touch-none"
         >
           <button
             type="button"
@@ -1813,7 +2040,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           </button>
 
           <div
-            className={`w-full h-full min-h-0 min-w-0 relative reader-page-stage overflow-hidden rounded-lg transition-[max-width] duration-200 ${
+            className={`w-full h-full min-h-0 min-w-0 relative reader-page-stage overflow-hidden rounded-lg transition-[max-width] duration-200 touch-none ${
               twoPageView ? 'max-w-6xl border border-current/10 shadow-sm' : 'max-w-3xl'
             }`}
           >
@@ -1847,7 +2074,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                     : ''
               }`}
             >
-              <div ref={viewerRef} className="w-full h-full" />
+              <div ref={viewerRef} className="w-full h-full touch-none [&_.epub-container]:touch-none [&_.epub-view]:touch-none" />
             </div>
 
             {/* Subtle open-book center spine crease in Two-Page Spread mode */}
