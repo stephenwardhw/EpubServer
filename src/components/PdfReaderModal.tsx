@@ -15,6 +15,7 @@ interface PdfReaderModalProps {
 }
 
 export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUpdated }: PdfReaderModalProps) {
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const leftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -29,9 +30,11 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const [twoPageView, setTwoPageView] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
-  const [scale, setScale] = useState<number>(() =>
-    typeof window !== 'undefined' && window.innerWidth >= 1024 ? 1.0 : 1.25
-  );
+  const [userZoom, setUserZoom] = useState<number>(1);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    height: typeof window !== 'undefined' ? Math.max(320, window.innerHeight - 104) : 700,
+  }));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [flipAnim, setFlipAnim] = useState<{
@@ -54,6 +57,26 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    const el = stageContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageSize((prev) =>
+          Math.abs(prev.width - rect.width) < 2 && Math.abs(prev.height - rect.height) < 2
+            ? prev
+            : { width: Math.floor(rect.width), height: Math.floor(rect.height) }
+        );
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, []);
 
   const goToPage = useCallback(
@@ -144,11 +167,26 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   useEffect(() => {
     let cancelled = false;
 
-    async function renderSingleCanvas(doc: pdfjsLib.PDFDocumentProxy, num: number, canvas: HTMLCanvasElement) {
+    async function renderSingleCanvas(
+      doc: pdfjsLib.PDFDocumentProxy,
+      num: number,
+      canvas: HTMLCanvasElement,
+      hasCompanionPage: boolean
+    ) {
       const page = await doc.getPage(num);
       if (cancelled) return;
       const dpr = window.devicePixelRatio || 1;
-      const viewport = page.getViewport({ scale });
+      const baseViewport = page.getViewport({ scale: 1 });
+      const isCompact = stageSize.width < 640;
+      const padX = isCompact ? 16 : 48;
+      const padY = isCompact ? 16 : 48;
+      const availW = Math.max(160, stageSize.width - padX - (hasCompanionPage ? 4 : 0));
+      const availH = Math.max(180, stageSize.height - padY);
+      const targetPageW = hasCompanionPage ? availW / 2 : availW;
+      const fitScale = Math.min(targetPageW / baseViewport.width, availH / baseViewport.height);
+      const effectiveScale = Math.max(0.2, fitScale * userZoom);
+
+      const viewport = page.getViewport({ scale: effectiveScale });
       canvas.width = Math.floor(viewport.width * dpr);
       canvas.height = Math.floor(viewport.height * dpr);
       canvas.style.width = `${Math.floor(viewport.width)}px`;
@@ -165,12 +203,13 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
       const leftCanvas = leftCanvasRef.current;
       if (!doc || !leftCanvas || totalPages === 0) return;
 
+      const hasRight = Boolean(twoPageView && rightPageNum && rightCanvasRef.current);
       try {
-        await renderSingleCanvas(doc, leftPageNum, leftCanvas);
+        await renderSingleCanvas(doc, leftPageNum, leftCanvas, hasRight);
         if (cancelled) return;
 
-        if (twoPageView && rightPageNum && rightCanvasRef.current) {
-          await renderSingleCanvas(doc, rightPageNum, rightCanvasRef.current);
+        if (hasRight && rightPageNum && rightCanvasRef.current) {
+          await renderSingleCanvas(doc, rightPageNum, rightCanvasRef.current, true);
           if (cancelled) return;
         }
 
@@ -189,7 +228,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
     return () => {
       cancelled = true;
     };
-  }, [leftPageNum, rightPageNum, twoPageView, scale, totalPages, book.id, onProgressUpdated]);
+  }, [leftPageNum, rightPageNum, twoPageView, userZoom, stageSize, totalPages, book.id, onProgressUpdated]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -205,8 +244,8 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const canGoNext = twoPageView ? leftPageNum + 2 <= totalPages : leftPageNum < totalPages;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#22201E] text-[#F5F2EB]">
-      <div className="h-14 px-4 md:px-6 border-b border-stone-700 flex items-center justify-between gap-4 shrink-0">
+    <div className="fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden bg-[#22201E] text-[#F5F2EB]">
+      <div className="h-14 px-3 sm:px-4 md:px-6 border-b border-stone-700 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
         <div className="min-w-0">
           <h2 className="font-serif text-sm md:text-base font-medium truncate">{book.title}</h2>
           <p className="text-xs text-stone-400 truncate">
@@ -214,7 +253,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           </p>
         </div>
 
-        <div className="flex items-center gap-2 md:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 md:gap-3 shrink-0">
           <div
             className="hidden sm:flex items-center gap-0.5 p-0.5 border border-stone-700 rounded-lg"
             role="group"
@@ -248,19 +287,26 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
             </button>
           </div>
 
-          <div className="flex items-center gap-1 border border-stone-700 rounded-lg px-2 py-1">
+          <div className="flex items-center gap-0.5 sm:gap-1 border border-stone-700 rounded-lg px-1.5 sm:px-2 py-1">
             <button
               type="button"
-              onClick={() => setScale((s) => Math.max(0.55, Number((s - 0.15).toFixed(2))))}
+              onClick={() => setUserZoom((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
               className="p-1 hover:bg-white/10 rounded cursor-pointer"
               title="Zoom out"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="text-xs font-mono tabular-nums px-1.5">{Math.round(scale * 100)}%</span>
             <button
               type="button"
-              onClick={() => setScale((s) => Math.min(2.5, Number((s + 0.15).toFixed(2))))}
+              onClick={() => setUserZoom(1)}
+              className="text-xs font-mono tabular-nums px-1 sm:px-1.5 hover:text-white cursor-pointer"
+              title="Reset to fit screen"
+            >
+              {userZoom === 1 ? 'Fit' : `${Math.round(userZoom * 100)}%`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setUserZoom((s) => Math.min(2.5, Number((s + 0.15).toFixed(2))))}
               className="p-1 hover:bg-white/10 rounded cursor-pointer"
               title="Zoom in"
             >
@@ -271,7 +317,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           <button
             type="button"
             onClick={() => downloadBookFile(book)}
-            className="p-2 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
+            className="hidden sm:inline-flex p-2 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
             title="Download PDF"
           >
             <Download className="w-4 h-4" />
@@ -289,6 +335,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
       </div>
 
       <div
+        ref={stageContainerRef}
         onClick={(e) => {
           if (loading || error) return;
           const rect = e.currentTarget.getBoundingClientRect();
@@ -297,7 +344,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           if (relX < 0.45) goToPage('prev');
           else if (relX > 0.55) goToPage('next');
         }}
-        className="flex-1 overflow-auto flex justify-center items-start p-6 md:p-8 select-none"
+        className="flex-1 min-h-0 min-w-0 overflow-auto flex p-2 sm:p-6 select-none"
       >
         {loading ? (
           <div className="my-auto text-sm text-stone-300">Rendering PDF document...</div>
@@ -325,7 +372,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
               if (relX < 0.45) goToPage('prev');
               else if (relX > 0.55) goToPage('next');
             }}
-            className="relative reader-page-stage shadow-2xl cursor-pointer"
+            className="relative m-auto shrink-0 reader-page-stage shadow-2xl cursor-pointer"
             title="Click left side for previous page, right side for next page"
           >
             <div
@@ -338,10 +385,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
               }`}
             >
               <div className="bg-white">
-                <canvas
-                  ref={leftCanvasRef}
-                  className={twoPageView ? 'max-w-[44vw] h-auto' : 'max-w-[90vw] h-auto'}
-                />
+                <canvas ref={leftCanvasRef} className="block" />
               </div>
 
               {twoPageView && rightPageNum && (
@@ -351,7 +395,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
                     className="w-px bg-stone-300 shadow-[0_0_12px_rgba(0,0,0,0.18)] shrink-0"
                   />
                   <div className="bg-white">
-                    <canvas ref={rightCanvasRef} className="max-w-[44vw] h-auto" />
+                    <canvas ref={rightCanvasRef} className="block" />
                   </div>
                 </>
               )}
@@ -426,28 +470,33 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
         )}
       </div>
 
-      <div className="h-12 px-6 border-t border-stone-700 flex items-center justify-center gap-4 text-xs shrink-0">
+      <div className="h-12 px-3 sm:px-6 border-t border-stone-700 flex items-center justify-between sm:justify-center gap-2 sm:gap-4 text-xs shrink-0">
         <button
           type="button"
           disabled={!canGoPrev}
           onClick={() => goToPage('prev')}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer"
+          className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer shrink-0"
         >
           <ChevronLeft className="w-3.5 h-3.5" /> Prev
         </button>
 
-        <span className="font-mono tabular-nums text-stone-300 whitespace-nowrap">
-          {twoPageView && rightPageNum
-            ? `Pages ${leftPageNum}–${rightPageNum} of ${totalPages || 1}`
-            : `Page ${leftPageNum} of ${totalPages || 1}`}{' '}
-          · {progressPct}%{isSignedIn ? ' · Saved' : ' · Sign in to save'}
+        <span className="font-mono tabular-nums text-stone-300 whitespace-nowrap truncate">
+          <span className="sm:hidden">
+            {twoPageView && rightPageNum ? `${leftPageNum}–${rightPageNum}` : leftPageNum} / {totalPages || 1} · {progressPct}%
+          </span>
+          <span className="hidden sm:inline">
+            {twoPageView && rightPageNum
+              ? `Pages ${leftPageNum}–${rightPageNum} of ${totalPages || 1}`
+              : `Page ${leftPageNum} of ${totalPages || 1}`}{' '}
+            · {progressPct}%{isSignedIn ? ' · Saved' : ' · Sign in to save'}
+          </span>
         </span>
 
         <button
           type="button"
           disabled={!canGoNext}
           onClick={() => goToPage('next')}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer"
+          className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer shrink-0"
         >
           Next <ChevronRight className="w-3.5 h-3.5" />
         </button>

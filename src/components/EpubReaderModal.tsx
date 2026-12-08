@@ -89,7 +89,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const [toc, setToc] = useState<NavItem[]>([]);
   const [showToc, setShowToc] = useState(false);
   const [theme, setTheme] = useState<ReaderTheme>('paper');
-  const [fontSize, setFontSize] = useState(18);
+  const [fontSize, setFontSize] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 16 : 18
+  );
   const [fontFamily, setFontFamily] = useState<'serif' | 'sans'>('serif');
   const [twoPageView, setTwoPageView] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -188,14 +190,30 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         });
         renditionRef.current = rendition;
 
+        const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth < 640;
+        const bodyPadding = isNarrowMobile ? '10px 14px !important' : '14px 28px !important';
+        const commonRules = {
+          'html, body': {
+            'box-sizing': 'border-box !important',
+            'max-width': '100% !important',
+            'overflow-wrap': 'break-word',
+          },
+          'img, svg, video, canvas, table': {
+            'max-width': '100% !important',
+            height: 'auto !important',
+          },
+        };
         rendition.themes.register('paper', {
-          body: { background: '#FBF9F5', color: '#1C1917', padding: '14px 28px !important' },
+          ...commonRules,
+          body: { background: '#FBF9F5', color: '#1C1917', padding: bodyPadding },
         });
         rendition.themes.register('sepia', {
-          body: { background: '#F2E7D3', color: '#3B2E1E', padding: '14px 28px !important' },
+          ...commonRules,
+          body: { background: '#F2E7D3', color: '#3B2E1E', padding: bodyPadding },
         });
         rendition.themes.register('night', {
-          body: { background: '#18181B', color: '#E4E4E7', padding: '14px 28px !important' },
+          ...commonRules,
+          body: { background: '#18181B', color: '#E4E4E7', padding: bodyPadding },
         });
 
         await mountedBook.ready;
@@ -296,26 +314,43 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     };
   }, [book.id]);
 
-  // Reflow between Single-Page and Two-Page Spread cleanly without losing current spot
+  // Reflow between Single-Page / Two-Page Spread and whenever container size changes (mobile rotation, bars, TOC)
   useEffect(() => {
     const rendition = renditionRef.current;
-    if (!rendition || loading) return;
+    const container = viewerRef.current;
+    if (!rendition || !container || loading) return;
     const renditionAny = rendition as unknown as {
       spread?: (mode: string) => void;
-      resize?: () => void;
+      resize?: (width?: number, height?: number) => void;
     };
     renditionAny.spread?.(twoPageView ? 'always' : 'none');
-    const raf = requestAnimationFrame(() => {
-      renditionAny.resize?.();
-    });
-    const timer = setTimeout(() => {
-      renditionAny.resize?.();
-    }, 80);
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const syncSize = () => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        renditionAny.resize?.(Math.floor(rect.width), Math.floor(rect.height));
+      }
+    };
+
+    const raf = requestAnimationFrame(syncSize);
+    timer = setTimeout(syncSize, 80);
+
+    const observer =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(syncSize, 60);
+          })
+        : null;
+    observer?.observe(container);
+
     return () => {
       cancelAnimationFrame(raf);
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
+      observer?.disconnect();
     };
-  }, [twoPageView, loading]);
+  }, [twoPageView, loading, showToc]);
 
   useEffect(() => {
     const rendition = renditionRef.current;
@@ -343,10 +378,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const themeCfg = THEME_STYLES[theme];
 
   return (
-    <div className={`fixed inset-0 z-50 flex flex-col ${themeCfg.container}`}>
+    <div className={`fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden ${themeCfg.container}`}>
       {/* Reader Header */}
-      <div className="h-14 px-4 md:px-6 border-b border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="h-14 px-3 sm:px-4 md:px-6 border-b border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={() => setShowToc((v) => !v)}
@@ -364,7 +399,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           </div>
         </div>
 
-        <div className="flex items-center gap-2 md:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 md:gap-3 shrink-0">
           {/* 1-Page / 2-Page Spread toggle */}
           <div
             className="hidden sm:flex items-center gap-0.5 p-0.5 border border-current/20 rounded-lg"
@@ -400,7 +435,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           </div>
 
           {/* Font size controls */}
-          <div className="hidden md:flex items-center gap-1 border border-current/20 rounded-lg px-1.5 py-1">
+          <div className="flex items-center gap-0.5 sm:gap-1 border border-current/20 rounded-lg px-1 sm:px-1.5 py-1">
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.max(13, s - 2))}
@@ -409,7 +444,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
-            <span className="text-xs font-mono tabular-nums px-1">{fontSize}px</span>
+            <span className="hidden sm:inline text-xs font-mono tabular-nums px-1">{fontSize}px</span>
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.min(26, s + 2))}
@@ -430,13 +465,13 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           </button>
 
           {/* Theme selector */}
-          <div className="flex items-center gap-1 p-0.5 border border-current/20 rounded-lg">
+          <div className="flex items-center gap-0.5 sm:gap-1 p-0.5 border border-current/20 rounded-lg">
             {(['paper', 'sepia', 'night'] as ReaderTheme[]).map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setTheme(t)}
-                className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-1.5 sm:px-2 py-1 text-[11px] sm:text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   theme === t ? 'bg-[#9A3412] text-white' : 'opacity-70 hover:opacity-100'
                 }`}
               >
@@ -448,7 +483,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           <button
             type="button"
             onClick={() => downloadBookFile(book)}
-            className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            className="hidden sm:inline-flex p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
             title="Download EPUB"
           >
             <Download className="w-4 h-4" />
@@ -466,9 +501,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       </div>
 
       {/* Main Reader Body */}
-      <div className="relative flex-1 flex overflow-hidden">
+      <div className="relative flex-1 min-h-0 min-w-0 flex overflow-hidden">
         {showToc && (
-          <aside className="w-72 border-r border-stone-300/60 dark:border-stone-700/60 overflow-y-auto p-4 shrink-0 bg-black/[0.02]">
+          <aside
+            className={`absolute inset-y-0 left-0 z-30 w-72 max-w-[85vw] shadow-xl md:static md:shadow-none border-r border-stone-300/60 dark:border-stone-700/60 overflow-y-auto p-4 shrink-0 ${themeCfg.container}`}
+          >
             <div className="text-xs font-mono uppercase tracking-wider opacity-60 mb-3">Contents</div>
             {toc.length === 0 ? (
               <p className="text-sm opacity-65">No chapter index embedded in this EPUB.</p>
@@ -502,7 +539,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             if (relX < 0.45) turnPage('prev');
             else if (relX > 0.55) turnPage('next');
           }}
-          className="flex-1 flex items-center justify-center relative px-4 md:px-10 py-4 select-none"
+          className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative px-1.5 py-1.5 sm:px-4 sm:py-3 md:px-10 md:py-4 select-none"
         >
           <button
             type="button"
@@ -517,7 +554,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           </button>
 
           <div
-            className={`w-full h-full relative reader-page-stage overflow-hidden rounded-lg transition-[max-width] duration-200 ${
+            className={`w-full h-full min-h-0 min-w-0 relative reader-page-stage overflow-hidden rounded-lg transition-[max-width] duration-200 ${
               twoPageView ? 'max-w-6xl border border-current/10 shadow-sm' : 'max-w-3xl'
             }`}
           >
@@ -626,16 +663,16 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       </div>
 
       {/* Footer Navigation & Progress */}
-      <div className="h-12 px-6 border-t border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-4 text-xs shrink-0">
+      <div className="h-12 px-3 sm:px-6 border-t border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-3 sm:gap-4 text-xs shrink-0">
         <button
           type="button"
           onClick={() => turnPage('prev')}
-          className="md:hidden inline-flex items-center gap-1 px-3 py-1.5 rounded border border-current/20 cursor-pointer"
+          className="md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-current/20 cursor-pointer shrink-0"
         >
           <ChevronLeft className="w-3.5 h-3.5" /> Prev
         </button>
 
-        <div className="flex-1 max-w-lg mx-auto flex items-center gap-3">
+        <div className="flex-1 min-w-0 max-w-lg mx-auto flex items-center gap-2 sm:gap-3">
           <div className="flex-1 h-1 bg-current/15 rounded-full overflow-hidden">
             <div
               className="h-full bg-[#9A3412] transition-all duration-200"
@@ -643,14 +680,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             />
           </div>
           <span className="font-mono tabular-nums opacity-75 whitespace-nowrap">
-            {progressPct}%{isSignedIn ? ' · Saved' : ' · Sign in to save'}
+            {progressPct}%
+            <span className="hidden sm:inline">{isSignedIn ? ' · Saved' : ' · Sign in to save'}</span>
           </span>
         </div>
 
         <button
           type="button"
           onClick={() => turnPage('next')}
-          className="md:hidden inline-flex items-center gap-1 px-3 py-1.5 rounded border border-current/20 cursor-pointer"
+          className="md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-current/20 cursor-pointer shrink-0"
         >
           Next <ChevronRight className="w-3.5 h-3.5" />
         </button>
