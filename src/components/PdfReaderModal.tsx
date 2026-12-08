@@ -21,6 +21,8 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const flipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const manualLayoutRef = useRef(false);
+  const swipeStartRef = useRef<{ x: number; y: number; time: number; pointerId: number } | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
   const isSignedInRef = useRef(isSignedIn);
   isSignedInRef.current = isSignedIn;
 
@@ -336,15 +338,41 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
 
       <div
         ref={stageContainerRef}
+        onPointerDown={(e) => {
+          if (!e.isPrimary || e.pointerType === 'mouse') return;
+          swipeStartRef.current = { x: e.clientX, y: e.clientY, time: Date.now(), pointerId: e.pointerId };
+        }}
+        onPointerUp={(e) => {
+          const start = swipeStartRef.current;
+          swipeStartRef.current = null;
+          if (!start || start.pointerId !== e.pointerId || loading || error) return;
+          const container = stageContainerRef.current;
+          if (container && container.scrollWidth > container.clientWidth + 4) {
+            // Allow horizontal panning when zoomed in
+            return;
+          }
+          const dx = e.clientX - start.x;
+          const dy = e.clientY - start.y;
+          const elapsed = Date.now() - start.time;
+          if (elapsed < 800 && Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+            suppressClickUntilRef.current = Date.now() + 450;
+            if (dx < 0) goToPage('prev');
+            else goToPage('next');
+          }
+        }}
+        onPointerCancel={() => {
+          swipeStartRef.current = null;
+        }}
         onClick={(e) => {
           if (loading || error) return;
+          if (Date.now() < suppressClickUntilRef.current) return;
           const rect = e.currentTarget.getBoundingClientRect();
           if (rect.width <= 0) return;
           const relX = (e.clientX - rect.left) / rect.width;
           if (relX < 0.5) goToPage('prev');
           else goToPage('next');
         }}
-        className="flex-1 min-h-0 min-w-0 overflow-auto overscroll-contain flex p-2 sm:p-6 select-none"
+        className="flex-1 min-h-0 min-w-0 overflow-auto overscroll-contain flex p-2 sm:p-6 select-none touch-pan-y"
       >
         {loading ? (
           <div className="my-auto text-sm text-stone-300">Rendering PDF document...</div>
@@ -366,6 +394,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           <div
             onClick={(e) => {
               e.stopPropagation();
+              if (Date.now() < suppressClickUntilRef.current) return;
               const rect = e.currentTarget.getBoundingClientRect();
               if (rect.width <= 0) return;
               const relX = (e.clientX - rect.left) / rect.width;
@@ -373,7 +402,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
               else goToPage('next');
             }}
             className="relative m-auto shrink-0 reader-page-stage shadow-2xl cursor-pointer"
-            title="Click left side for previous page, right side for next page"
+            title="Click left side or swipe left for previous page; click right side or swipe right for next page"
           >
             <div
               className={`flex items-stretch bg-white ${
