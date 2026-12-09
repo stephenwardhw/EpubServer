@@ -207,16 +207,74 @@ function applyTypographyToDocument(doc: Document, settings: ReaderTypographySett
   if (!styleEl) {
     styleEl = doc.createElement('style');
     styleEl.id = 'bookshelf-reader-typography';
-    head.appendChild(styleEl);
   }
+  // Always move to the end of <head> so our rules follow every EPUB & epubjs stylesheet
+  head.appendChild(styleEl);
 
   const fontCss = getFontCssFamily(settings.fontFamily);
   const lineHeightStr = settings.lineHeight.toFixed(2);
   const paragraphGapStr = settings.paragraphSpacing.toFixed(2);
 
+  const baseSize = settings.fontSize;
+  const h1Size = Math.round(baseSize * 1.5);
+  const h2Size = Math.round(baseSize * 1.32);
+  const h3Size = Math.round(baseSize * 1.18);
+  const h4Size = Math.round(baseSize * 1.06);
+  const smallSize = Math.max(10, Math.round(baseSize * 0.78));
+  const codeSize = Math.max(11, Math.round(baseSize * 0.9));
+
+  // Normalize inline styles & legacy <font> tags so embedded EPUB inline CSS cannot block reader settings
+  const rootTarget = doc.body || doc.documentElement;
+  if (rootTarget) {
+    if (!fontCss) {
+      doc.documentElement.style.removeProperty('font-family');
+      doc.body?.style.removeProperty('font-family');
+    }
+
+    const styledNodes = rootTarget.querySelectorAll<HTMLElement>('[style], font');
+    styledNodes.forEach((el) => {
+      if (el.tagName === 'FONT') {
+        if (fontCss) {
+          const face = el.getAttribute('face');
+          if (face && !el.dataset.origFontFace) {
+            el.dataset.origFontFace = face;
+          }
+          el.removeAttribute('face');
+        } else if (el.dataset.origFontFace) {
+          el.setAttribute('face', el.dataset.origFontFace);
+        }
+        if (el.hasAttribute('size')) {
+          el.removeAttribute('size');
+        }
+      }
+
+      if (fontCss) {
+        if (el.style.fontFamily) {
+          if (!el.dataset.origFontFamily) {
+            el.dataset.origFontFamily = el.style.fontFamily;
+          }
+          el.style.removeProperty('font-family');
+        }
+      } else if (el.dataset.origFontFamily) {
+        el.style.fontFamily = el.dataset.origFontFamily;
+      }
+
+      if (el.style.fontSize) {
+        if (!el.dataset.origFontSize) {
+          el.dataset.origFontSize = el.style.fontSize;
+        }
+        el.style.removeProperty('font-size');
+      }
+
+      if (el.style.lineHeight) {
+        el.style.removeProperty('line-height');
+      }
+    });
+  }
+
   styleEl.textContent = `
     html, body {
-      font-size: ${settings.fontSize}px !important;
+      font-size: ${baseSize}px !important;
       line-height: ${lineHeightStr} !important;
       -webkit-touch-callout: none !important;
       touch-action: none !important;
@@ -227,15 +285,49 @@ function applyTypographyToDocument(doc: Document, settings: ReaderTypographySett
       touch-action: none !important;
       -webkit-user-drag: none !important;
     }
-    ${fontCss ? `p, div, span, li, blockquote, dd, dt, td, th, em, strong, a { font-family: ${fontCss} !important; }` : ''}
-    p, li, blockquote, dd, dt {
+    ${
+      fontCss
+        ? `html body, html body *:not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *) {
+             font-family: ${fontCss} !important;
+           }`
+        : ''
+    }
+    html body *:not(h1):not(h1 *):not(h2):not(h2 *):not(h3):not(h3 *):not(h4):not(h4 *):not(h5):not(h5 *):not(h6):not(h6 *):not(small):not(sub):not(sup):not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *) {
+      font-size: ${baseSize}px !important;
+    }
+    html body p, html body div, html body span, html body li, html body blockquote, html body dd, html body dt, html body td, html body th, html body figcaption, html body section, html body article {
       line-height: ${lineHeightStr} !important;
     }
-    p {
+    html body h1, html body h1 * {
+      font-size: ${h1Size}px !important;
+      line-height: 1.25 !important;
+    }
+    html body h2, html body h2 * {
+      font-size: ${h2Size}px !important;
+      line-height: 1.3 !important;
+    }
+    html body h3, html body h3 * {
+      font-size: ${h3Size}px !important;
+      line-height: 1.35 !important;
+    }
+    html body h4, html body h4 *, html body h5, html body h5 *, html body h6, html body h6 * {
+      font-size: ${h4Size}px !important;
+      line-height: 1.4 !important;
+    }
+    html body small, html body sub, html body sup {
+      font-size: ${smallSize}px !important;
+    }
+    html body sub, html body sup {
+      line-height: 0 !important;
+    }
+    html body code, html body pre, html body kbd, html body samp {
+      font-size: ${codeSize}px !important;
+    }
+    html body p {
       margin-top: 0 !important;
       margin-bottom: ${paragraphGapStr}em !important;
     }
-    p + p {
+    html body p + p {
       margin-top: 0 !important;
     }
   `;
@@ -365,6 +457,91 @@ function extractLookupWord(raw: string): string | null {
   return cleaned;
 }
 
+interface ChapterLocationState {
+  page: number;
+  endPage: number;
+  total: number;
+  pagesLeft: number;
+}
+
+interface RenditionLocationLike {
+  start?: {
+    index?: number;
+    cfi?: string;
+    href?: string;
+    percentage?: number;
+    displayed?: { page?: number; total?: number };
+  };
+  end?: {
+    index?: number;
+    cfi?: string;
+    href?: string;
+    percentage?: number;
+    displayed?: { page?: number; total?: number };
+  };
+}
+
+function extractChapterLocation(location: RenditionLocationLike | null | undefined): ChapterLocationState | null {
+  const rawTotal = location?.start?.displayed?.total;
+  if (typeof rawTotal !== 'number' || !Number.isFinite(rawTotal) || rawTotal <= 0) {
+    return null;
+  }
+  const total = Math.max(1, Math.round(rawTotal));
+  const rawPage = location?.start?.displayed?.page;
+  const page = Math.max(1, Math.min(total, Math.round(typeof rawPage === 'number' && Number.isFinite(rawPage) ? rawPage : 1)));
+
+  let endPage = page;
+  const sameSection =
+    location?.end?.index === undefined ||
+    location?.start?.index === undefined ||
+    location.end.index === location.start.index;
+  const rawEndPage = location?.end?.displayed?.page;
+  if (sameSection && typeof rawEndPage === 'number' && Number.isFinite(rawEndPage)) {
+    endPage = Math.max(page, Math.min(total, Math.round(rawEndPage)));
+  }
+
+  return {
+    page,
+    endPage,
+    total,
+    pagesLeft: Math.max(0, total - endPage),
+  };
+}
+
+function findChapterTitleForHref(items: NavItem[], href: string): string | null {
+  if (!href || items.length === 0) return null;
+  const cleanHref = href.split('#')[0];
+  let fallbackMatch: string | null = null;
+
+  const visit = (list: NavItem[]): string | null => {
+    for (const item of list) {
+      const itemFull = item.href || '';
+      const itemBase = itemFull.split('#')[0];
+      if (itemBase) {
+        if (itemFull === href || itemBase === cleanHref) {
+          return item.label.trim();
+        }
+        if (
+          !fallbackMatch &&
+          (cleanHref.endsWith(`/${itemBase}`) ||
+            itemBase.endsWith(`/${cleanHref}`) ||
+            itemBase.includes(cleanHref) ||
+            cleanHref.includes(itemBase))
+        ) {
+          fallbackMatch = item.label.trim();
+        }
+      }
+      if (item.subitems && item.subitems.length > 0) {
+        const nested = visit(item.subitems);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  };
+
+  return visit(items) || fallbackMatch;
+}
+
 function computeEpubPercentage(
   mountedBook: EpubJsBook,
   cfi: string,
@@ -446,6 +623,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   );
   const [progressPct, setProgressPct] = useState<number>(book.progress?.percentage || 0);
   const [currentChapter, setCurrentChapter] = useState<string>('');
+  const [chapterLocation, setChapterLocation] = useState<ChapterLocationState | null>(null);
   const [flipAnim, setFlipAnim] = useState<{ dir: 'next' | 'prev'; id: number } | null>(null);
 
   // Word selection & Web Dictionary lookup state
@@ -1075,11 +1253,13 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           .generate(1024)
           .then(() => {
             if (!active || !mountedBook) return;
-            const currentLoc = rendition.currentLocation() as unknown as {
-              start?: { cfi?: string; href?: string; percentage?: number };
-            } | null;
+            const currentLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
             const cfi = currentLoc?.start?.cfi || '';
             const href = currentLoc?.start?.href || '';
+            const chLoc = extractChapterLocation(currentLoc);
+            if (chLoc) setChapterLocation(chLoc);
+            const matchedTitle = findChapterTitleForHref(nav.toc || [], href);
+            if (matchedTitle) setCurrentChapter(matchedTitle);
             if (cfi) {
               const pct = computeEpubPercentage(mountedBook, cfi, href, currentLoc?.start?.percentage);
               setProgressPct(pct);
@@ -1088,20 +1268,35 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           })
           .catch(() => {});
 
-        rendition.on('relocated', (location: { start?: { cfi?: string; href?: string; percentage?: number } }) => {
+        rendition.on('relocated', (location: RenditionLocationLike) => {
           if (!mountedBook) return;
           const cfi = location?.start?.cfi || '';
           const href = location?.start?.href || '';
           const pct = computeEpubPercentage(mountedBook, cfi, href, location?.start?.percentage);
           setProgressPct(pct);
+          setChapterLocation(extractChapterLocation(location));
 
-          const matchedToc = (nav.toc || []).find((item) => href && item.href.includes(href.split('#')[0]));
-          if (matchedToc) {
-            setCurrentChapter(matchedToc.label.trim());
+          const matchedTitle = findChapterTitleForHref(nav.toc || [], href);
+          if (matchedTitle) {
+            setCurrentChapter(matchedTitle);
           }
 
           if (cfi) {
             persistEpubProgress(cfi, pct);
+          }
+        });
+
+        rendition.on('rendered', () => {
+          if (!active) return;
+          getRenditionContents(rendition).forEach((contents) => {
+            if (contents?.document) {
+              applyTypographyToDocument(contents.document, typographyRef.current);
+            }
+          });
+          const currentLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
+          const chLoc = extractChapterLocation(currentLoc);
+          if (chLoc) {
+            setChapterLocation(chLoc);
           }
         });
 
@@ -1236,9 +1431,14 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     rendition.themes.select(theme);
     rendition.themes.fontSize(`${fontSize}px`);
 
+    const themesWithRemove = rendition.themes as unknown as {
+      removeOverride?: (name: string) => void;
+    };
     const fontCss = getFontCssFamily(fontFamily);
     if (fontCss) {
-      rendition.themes.override('font-family', fontCss);
+      rendition.themes.override('font-family', fontCss, true);
+    } else {
+      themesWithRemove.removeOverride?.('font-family');
     }
 
     try {
@@ -2302,7 +2502,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       </div>
 
       {/* Footer Navigation & Progress */}
-      <div className="h-12 px-3 sm:px-6 border-t border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-3 sm:gap-4 text-xs shrink-0">
+      <div className="min-h-14 py-1.5 px-3 sm:px-6 border-t border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-2.5 sm:gap-4 text-xs shrink-0">
         <button
           type="button"
           onClick={() => turnPage('prev')}
@@ -2311,17 +2511,39 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           <ChevronLeft className="w-3.5 h-3.5" /> Prev
         </button>
 
-        <div className="flex-1 min-w-0 max-w-lg mx-auto flex items-center gap-2 sm:gap-3">
-          <div className="flex-1 h-1 bg-current/15 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-[#9A3412] transition-all duration-200"
-              style={{ width: `${progressPct}%` }}
-            />
+        <div className="flex-1 min-w-0 max-w-xl mx-auto flex flex-col gap-1">
+          {chapterLocation && (
+            <div className="flex items-center justify-center gap-1.5 font-mono tabular-nums text-[11px] opacity-80 truncate">
+              <span className="sm:hidden truncate">
+                Ch. {chapterLocation.endPage > chapterLocation.page
+                  ? `${chapterLocation.page}–${chapterLocation.endPage}`
+                  : chapterLocation.page}
+                /{chapterLocation.total} · {chapterLocation.pagesLeft} left
+              </span>
+              <span className="hidden sm:inline truncate">
+                {chapterLocation.endPage > chapterLocation.page
+                  ? `Pages ${chapterLocation.page}–${chapterLocation.endPage}`
+                  : `Page ${chapterLocation.page}`}{' '}
+                of {chapterLocation.total} in chapter ·{' '}
+                {chapterLocation.pagesLeft === 1
+                  ? '1 page left'
+                  : `${chapterLocation.pagesLeft} pages left`}
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex-1 h-1 bg-current/15 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[#9A3412] transition-all duration-200"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+            <span className="font-mono tabular-nums opacity-75 whitespace-nowrap text-[11px]">
+              {progressPct}%
+              <span className="hidden sm:inline">{isSignedIn ? ' · Saved' : ' · Sign in to save'}</span>
+            </span>
           </div>
-          <span className="font-mono tabular-nums opacity-75 whitespace-nowrap">
-            {progressPct}%
-            <span className="hidden sm:inline">{isSignedIn ? ' · Saved' : ' · Sign in to save'}</span>
-          </span>
         </div>
 
         <button
