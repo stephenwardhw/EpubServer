@@ -1,8 +1,29 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { BookOpen, ChevronLeft, ChevronRight, Columns2, Download, ZoomIn, ZoomOut, X } from 'lucide-react';
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Download,
+  Minus,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
+  Sun,
+  ZoomIn,
+  ZoomOut,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadBookFile, fetchBookBinary, saveReadingProgress } from '../api';
+import {
+  BRIGHTNESS_PRESETS,
+  MAX_READER_BRIGHTNESS,
+  MIN_READER_BRIGHTNESS,
+  useReaderDisplaySettings,
+  useScreenWakeLock,
+} from '../hooks/useReaderDisplaySettings';
 import type { Book } from '../types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -41,12 +62,23 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   }));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [showSettings, setShowSettings] = useState(false);
   const [flipAnim, setFlipAnim] = useState<{
     dir: 'next' | 'prev';
     id: number;
     snapshotUrl: string | null;
     wasTwoPage: boolean;
   } | null>(null);
+
+  const {
+    keepScreenOn,
+    setKeepScreenOn,
+    brightness,
+    setBrightness,
+    dimmingOpacity,
+    resetDisplaySettings,
+  } = useReaderDisplaySettings();
+  const wakeLockStatus = useScreenWakeLock(keepScreenOn);
 
   const leftPageNum = twoPageView ? (pageNum % 2 === 1 ? pageNum : Math.max(1, pageNum - 1)) : pageNum;
   const rightPageNum = twoPageView && leftPageNum + 1 <= totalPages ? leftPageNum + 1 : null;
@@ -236,13 +268,21 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showSettings) {
+          setShowSettings(false);
+        } else {
+          onClose();
+        }
+        return;
+      }
+      if (showSettings) return;
       if (e.key === 'ArrowRight') goToPage('next');
       if (e.key === 'ArrowLeft') goToPage('prev');
-      if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [goToPage, onClose]);
+  }, [goToPage, onClose, showSettings]);
 
   useEffect(() => {
     const onWindowPointerUp = (e: PointerEvent) => {
@@ -346,6 +386,16 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowSettings(true)}
+            className="px-2.5 py-1.5 text-xs font-medium border border-stone-700 rounded-lg hover:bg-white/10 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            title="Display & Brightness Settings"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Settings</span>
+          </button>
 
           <button
             type="button"
@@ -644,6 +694,220 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           Next <ChevronRight className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {/* Reader Brightness Dimming Scrim */}
+      {dimmingOpacity > 0 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-[45] bg-black transition-opacity duration-150"
+          style={{ opacity: dimmingOpacity }}
+        />
+      )}
+
+      {/* PDF Reader Settings Modal */}
+      {showSettings && (
+        <div
+          onClick={() => setShowSettings(false)}
+          className="fixed inset-0 h-[100dvh] z-[60] bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reader Settings"
+            className="my-auto w-full max-w-md max-h-full rounded-xl border border-stone-700 bg-[#272523] text-[#F5F2EB] shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="px-5 py-4 border-b border-stone-700 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sun className="w-4 h-4 shrink-0 text-[#FDBA74]" />
+                <h3 className="font-serif text-lg font-medium truncate">Reader Settings</h3>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserZoom(1);
+                    resetDisplaySettings();
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-stone-600 hover:bg-white/10 inline-flex items-center gap-1.5 cursor-pointer"
+                  title="Reset display settings to defaults"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(false)}
+                  aria-label="Close reader settings"
+                  className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-5 flex-1 min-h-0 overflow-y-auto overscroll-contain text-sm">
+              {/* Live Page Brightness Preview */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-stone-400">
+                  <span className="font-mono uppercase tracking-wider">Page Preview</span>
+                  <span className="font-mono tabular-nums">{brightness}% brightness</span>
+                </div>
+                <div className="relative rounded-xl border border-stone-700 bg-[#FBF9F5] text-[#1C1917] p-4 overflow-hidden">
+                  <p className="font-serif text-sm leading-relaxed">
+                    Pages remain crisp and clear while reader brightness dims smoothly for comfortable evening reading.
+                  </p>
+                  {dimmingOpacity > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 bg-black transition-opacity duration-150"
+                      style={{ opacity: dimmingOpacity }}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Screen & Brightness */}
+              <div className="space-y-4 rounded-xl border border-stone-700 p-4 bg-white/[0.03]">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <Sun className="w-3.5 h-3.5 shrink-0 text-[#FDBA74]" />
+                      <span className="text-xs font-mono uppercase tracking-wider text-stone-200">Keep Screen On</span>
+                    </div>
+                    <p className="text-xs text-stone-400">
+                      {wakeLockStatus === 'unsupported'
+                        ? 'Not supported on this browser; device sleep timer remains active.'
+                        : wakeLockStatus === 'denied'
+                          ? 'Blocked by browser or battery saver while backgrounded.'
+                          : keepScreenOn
+                            ? 'Prevents the screen from dimming or sleeping while reading.'
+                            : 'Device uses your normal screen sleep timeout.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={keepScreenOn}
+                    aria-label="Keep screen on while reading"
+                    onClick={() => setKeepScreenOn((prev) => !prev)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                      keepScreenOn ? 'bg-[#9A3412] border-[#9A3412]' : 'bg-white/15 border-stone-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                        keepScreenOn ? 'translate-x-5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="pt-3 border-t border-stone-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="pdf-reader-brightness-slider"
+                      className="text-xs font-mono uppercase tracking-wider text-stone-300"
+                    >
+                      Brightness
+                    </label>
+                    <span className="text-xs font-mono tabular-nums font-semibold">{brightness}%</span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setBrightness((v) => Math.max(MIN_READER_BRIGHTNESS, v - 5))}
+                      aria-label="Decrease reader brightness"
+                      className="p-2 rounded-lg border border-stone-600 hover:bg-white/10 cursor-pointer shrink-0"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      id="pdf-reader-brightness-slider"
+                      type="range"
+                      min={MIN_READER_BRIGHTNESS}
+                      max={MAX_READER_BRIGHTNESS}
+                      step={1}
+                      value={brightness}
+                      onChange={(e) => setBrightness(Number(e.target.value))}
+                      className="flex-1 accent-[#9A3412] cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setBrightness((v) => Math.min(MAX_READER_BRIGHTNESS, v + 5))}
+                      aria-label="Increase reader brightness"
+                      className="p-2 rounded-lg border border-stone-600 hover:bg-white/10 cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {BRIGHTNESS_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setBrightness(preset)}
+                        className={`px-2.5 py-1 rounded-md border text-[11px] font-mono cursor-pointer ${
+                          brightness === preset
+                            ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                            : 'border-stone-600 hover:bg-white/10'
+                        }`}
+                      >
+                        {preset}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Page Layout */}
+              <div className="space-y-2">
+                <label className="block text-xs font-mono uppercase tracking-wider text-stone-400">Page Layout</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      manualLayoutRef.current = true;
+                      setTwoPageView(false);
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      !twoPageView
+                        ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                        : 'border-stone-600 hover:bg-white/10'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />1 Page
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      manualLayoutRef.current = true;
+                      setTwoPageView(true);
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      twoPageView
+                        ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                        : 'border-stone-600 hover:bg-white/10'
+                    }`}
+                  >
+                    <Columns2 className="w-3.5 h-3.5" />2 Pages
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-stone-700 flex items-center justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowSettings(false)}
+                className="px-5 py-2 rounded-lg bg-[#9A3412] text-white text-xs font-medium hover:bg-[#7C2D12] cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -16,11 +16,19 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Sun,
   Type,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadBookFile, fetchBookBinary, lookupDictionaryWord, saveReadingProgress } from '../api';
+import {
+  BRIGHTNESS_PRESETS,
+  MAX_READER_BRIGHTNESS,
+  MIN_READER_BRIGHTNESS,
+  useReaderDisplaySettings,
+  useScreenWakeLock,
+} from '../hooks/useReaderDisplaySettings';
 import type { Book, DictionaryLookupResult } from '../types';
 
 interface EpubReaderModalProps {
@@ -422,6 +430,16 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const [fontSize, setFontSize] = useState<number>(initialSettings.fontSize);
   const [lineHeight, setLineHeight] = useState<number>(initialSettings.lineHeight);
   const [paragraphSpacing, setParagraphSpacing] = useState<number>(initialSettings.paragraphSpacing);
+
+  const {
+    keepScreenOn,
+    setKeepScreenOn,
+    brightness,
+    setBrightness,
+    dimmingOpacity,
+    resetDisplaySettings,
+  } = useReaderDisplaySettings();
+  const wakeLockStatus = useScreenWakeLock(keepScreenOn);
 
   const [twoPageView, setTwoPageView] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -1274,6 +1292,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     setFontSize(defaults.fontSize);
     setLineHeight(defaults.lineHeight);
     setParagraphSpacing(defaults.paragraphSpacing);
+    resetDisplaySettings();
   };
 
   const themeCfg = THEME_STYLES[theme];
@@ -1317,7 +1336,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         style={positionStyle}
-        className={`fixed z-50 rounded-xl border shadow-2xl overflow-hidden flex flex-col transition-all ${
+        className={`fixed z-[55] rounded-xl border shadow-2xl overflow-hidden flex flex-col transition-all ${
           isNarrow && lookupExpanded
             ? 'left-3 right-3 bottom-[max(3.5rem,calc(env(safe-area-inset-bottom)+3.25rem))] max-h-[60dvh]'
             : 'max-h-[65dvh]'
@@ -1527,15 +1546,14 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           <div className="p-5 space-y-6 flex-1 min-h-0 overflow-y-auto overscroll-contain text-sm">
             {/* Live Typography Preview */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs opacity-70">
-                <span className="font-mono uppercase tracking-wider">Live Preview</span>
-                <span className="font-mono tabular-nums">
-                  {activeFontOption.label} · {fontSize}px · {lineHeight.toFixed(2)} lines · {paragraphSpacing.toFixed(1)}
-                  em gap
+              <div className="flex items-center justify-between gap-2 text-xs opacity-70">
+                <span className="font-mono uppercase tracking-wider shrink-0">Live Preview</span>
+                <span className="font-mono tabular-nums truncate">
+                  {activeFontOption.label} · {fontSize}px · {lineHeight.toFixed(2)}× · {brightness}%
                 </span>
               </div>
               <div
-                className={`rounded-xl border border-current/15 p-4 overflow-hidden ${themeCfg.container}`}
+                className={`relative rounded-xl border border-current/15 p-4 overflow-hidden ${themeCfg.container}`}
               >
                 <div
                   style={{
@@ -1551,6 +1569,108 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                   <p className="mb-0">
                     Adjusting line and paragraph spacing makes long chapters easier on the eyes across every screen.
                   </p>
+                </div>
+                {dimmingOpacity > 0 && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-black transition-opacity duration-150"
+                    style={{ opacity: dimmingOpacity }}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Screen & Brightness */}
+            <div className="space-y-4 rounded-xl border border-current/15 p-4 bg-black/[0.02] dark:bg-white/[0.03]">
+              <div className="flex items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <Sun className={`w-3.5 h-3.5 shrink-0 ${theme === 'night' ? 'text-[#FDBA74]' : 'text-[#9A3412]'}`} />
+                    <span className="text-xs font-mono uppercase tracking-wider opacity-80">Keep Screen On</span>
+                  </div>
+                  <p className="text-xs opacity-65">
+                    {wakeLockStatus === 'unsupported'
+                      ? 'Not supported on this browser; device sleep timer remains active.'
+                      : wakeLockStatus === 'denied'
+                        ? 'Blocked by browser or battery saver while backgrounded.'
+                        : keepScreenOn
+                          ? 'Prevents the screen from dimming or sleeping while reading.'
+                          : 'Device uses your normal screen sleep timeout.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={keepScreenOn}
+                  aria-label="Keep screen on while reading"
+                  onClick={() => setKeepScreenOn((prev) => !prev)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                    keepScreenOn
+                      ? 'bg-[#9A3412] border-[#9A3412]'
+                      : 'bg-black/15 dark:bg-white/15 border-current/20'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      keepScreenOn ? 'translate-x-5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="pt-3 border-t border-current/10 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="reader-brightness-slider"
+                    className="text-xs font-mono uppercase tracking-wider opacity-70"
+                  >
+                    Brightness
+                  </label>
+                  <span className="text-xs font-mono tabular-nums font-semibold">{brightness}%</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setBrightness((v) => Math.max(MIN_READER_BRIGHTNESS, v - 5))}
+                    aria-label="Decrease reader brightness"
+                    className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    id="reader-brightness-slider"
+                    type="range"
+                    min={MIN_READER_BRIGHTNESS}
+                    max={MAX_READER_BRIGHTNESS}
+                    step={1}
+                    value={brightness}
+                    onChange={(e) => setBrightness(Number(e.target.value))}
+                    className="flex-1 accent-[#9A3412] cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setBrightness((v) => Math.min(MAX_READER_BRIGHTNESS, v + 5))}
+                    aria-label="Increase reader brightness"
+                    className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {BRIGHTNESS_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setBrightness(preset)}
+                      className={`px-2.5 py-1 rounded-md border text-[11px] font-mono cursor-pointer ${
+                        brightness === preset
+                          ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                          : 'border-current/20 hover:bg-black/5 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      {preset}%
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
@@ -2212,6 +2332,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           Next <ChevronRight className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {/* Reader Brightness Dimming Scrim */}
+      {dimmingOpacity > 0 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-[45] bg-black transition-opacity duration-150"
+          style={{ opacity: dimmingOpacity }}
+        />
+      )}
 
       {/* Word Selection Lookup Menu & Reader Settings Page */}
       {renderSelectionMenu()}
