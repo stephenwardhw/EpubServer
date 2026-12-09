@@ -1942,6 +1942,9 @@ async function startServer() {
   });
 
   app.use('/api/admin', adminRouter);
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
 
   // Vite / Static Frontend Hosting
   if (process.env.NODE_ENV !== 'production') {
@@ -1977,6 +1980,17 @@ async function startServer() {
       `Active driver: ${dbStatus.activeClient}${dbStatus.fallbackReason ? ` (${dbStatus.fallbackReason})` : ''}`
     );
   });
+
+  const gracefulShutdown = (signal: string) => {
+    logInfo('server', `Received ${signal}, stopping watcher and closing server...`);
+    void stopWatcher().catch(() => {});
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
 }
 
 startServer().catch((err) => {
