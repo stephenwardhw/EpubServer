@@ -12,8 +12,11 @@ const buildVersion =
 
 const envConfig = {
   NODE_ENV: 'production',
-  BUILD_VERSION: buildVersion,
 };
+
+if (process.env.BUILD_VERSION && /^\d+\.\d+\.\d+$/.test(process.env.BUILD_VERSION.trim())) {
+  envConfig.BUILD_VERSION = process.env.BUILD_VERSION.trim();
+}
 
 if (process.env.PORT) {
   envConfig.PORT = process.env.PORT;

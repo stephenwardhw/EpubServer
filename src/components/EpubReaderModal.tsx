@@ -508,18 +508,29 @@ function extractChapterLocation(location: RenditionLocationLike | null | undefin
   };
 }
 
-function findChapterTitleForHref(items: NavItem[], href: string): string | null {
+interface MatchedChapterInfo {
+  id: string;
+  href: string;
+  label: string;
+}
+
+function findChapterForHref(items: NavItem[], href: string): MatchedChapterInfo | null {
   if (!href || items.length === 0) return null;
   const cleanHref = href.split('#')[0];
-  let fallbackMatch: string | null = null;
+  let fallbackMatch: MatchedChapterInfo | null = null;
 
-  const visit = (list: NavItem[]): string | null => {
+  const visit = (list: NavItem[]): MatchedChapterInfo | null => {
     for (const item of list) {
       const itemFull = item.href || '';
       const itemBase = itemFull.split('#')[0];
       if (itemBase) {
+        const info: MatchedChapterInfo = {
+          id: item.id || itemFull,
+          href: itemFull,
+          label: item.label.trim(),
+        };
         if (itemFull === href || itemBase === cleanHref) {
-          return item.label.trim();
+          return info;
         }
         if (
           !fallbackMatch &&
@@ -528,7 +539,7 @@ function findChapterTitleForHref(items: NavItem[], href: string): string | null 
             itemBase.includes(cleanHref) ||
             cleanHref.includes(itemBase))
         ) {
-          fallbackMatch = item.label.trim();
+          fallbackMatch = info;
         }
       }
       if (item.subitems && item.subitems.length > 0) {
@@ -540,6 +551,24 @@ function findChapterTitleForHref(items: NavItem[], href: string): string | null 
   };
 
   return visit(items) || fallbackMatch;
+}
+
+function flattenTocItems(
+  items: NavItem[],
+  depth = 0
+): Array<{ item: NavItem; depth: number; key: string }> {
+  const result: Array<{ item: NavItem; depth: number; key: string }> = [];
+  items.forEach((item, idx) => {
+    result.push({
+      item,
+      depth,
+      key: `${item.id || item.href || 'toc'}-${depth}-${idx}`,
+    });
+    if (item.subitems && item.subitems.length > 0) {
+      result.push(...flattenTocItems(item.subitems, Math.min(depth + 1, 3)));
+    }
+  });
+  return result;
 }
 
 function computeEpubPercentage(
@@ -623,8 +652,18 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   );
   const [progressPct, setProgressPct] = useState<number>(book.progress?.percentage || 0);
   const [currentChapter, setCurrentChapter] = useState<string>('');
+  const [currentChapterHref, setCurrentChapterHref] = useState<string>('');
   const [chapterLocation, setChapterLocation] = useState<ChapterLocationState | null>(null);
+  const activeTocButtonRef = useRef<HTMLButtonElement | null>(null);
   const [flipAnim, setFlipAnim] = useState<{ dir: 'next' | 'prev'; id: number } | null>(null);
+
+  useEffect(() => {
+    if (showToc && activeTocButtonRef.current) {
+      requestAnimationFrame(() => {
+        activeTocButtonRef.current?.scrollIntoView({ block: 'nearest' });
+      });
+    }
+  }, [showToc, currentChapterHref]);
 
   // Word selection & Web Dictionary lookup state
   const [selectionMenu, setSelectionMenu] = useState<SelectionMenuState | null>(null);
@@ -1258,8 +1297,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             const href = currentLoc?.start?.href || '';
             const chLoc = extractChapterLocation(currentLoc);
             if (chLoc) setChapterLocation(chLoc);
-            const matchedTitle = findChapterTitleForHref(nav.toc || [], href);
-            if (matchedTitle) setCurrentChapter(matchedTitle);
+            const matched = findChapterForHref(nav.toc || [], href);
+            if (matched) {
+              setCurrentChapter(matched.label);
+              setCurrentChapterHref(matched.href);
+            }
             if (cfi) {
               const pct = computeEpubPercentage(mountedBook, cfi, href, currentLoc?.start?.percentage);
               setProgressPct(pct);
@@ -1276,9 +1318,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           setProgressPct(pct);
           setChapterLocation(extractChapterLocation(location));
 
-          const matchedTitle = findChapterTitleForHref(nav.toc || [], href);
-          if (matchedTitle) {
-            setCurrentChapter(matchedTitle);
+          const matched = findChapterForHref(nav.toc || [], href);
+          if (matched) {
+            setCurrentChapter(matched.label);
+            setCurrentChapterHref(matched.href);
           }
 
           if (cfi) {
@@ -2261,20 +2304,33 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               <p className="text-sm opacity-65">No chapter index embedded in this EPUB.</p>
             ) : (
               <ul className="space-y-1">
-                {toc.map((item, idx) => (
-                  <li key={`${item.href}-${idx}`}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        renditionRef.current?.display(item.href);
-                        setShowToc(false);
-                      }}
-                      className="w-full text-left px-2.5 py-2 text-sm rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer truncate"
-                    >
-                      {item.label.trim()}
-                    </button>
-                  </li>
-                ))}
+                {flattenTocItems(toc).map(({ item, depth, key }) => {
+                  const isActiveChapter = Boolean(currentChapterHref && item.href === currentChapterHref);
+                  return (
+                    <li key={key}>
+                      <button
+                        ref={isActiveChapter ? activeTocButtonRef : undefined}
+                        type="button"
+                        aria-current={isActiveChapter ? 'location' : undefined}
+                        onClick={() => {
+                          renditionRef.current?.display(item.href);
+                          setShowToc(false);
+                        }}
+                        className={`w-full text-left py-2 pr-2.5 text-sm rounded-lg transition-colors cursor-pointer truncate ${
+                          depth === 0 ? 'pl-2.5' : depth === 1 ? 'pl-5' : 'pl-8'
+                        } ${
+                          isActiveChapter
+                            ? theme === 'night'
+                              ? 'bg-[#9A3412]/30 text-[#FDBA74] border-l-2 border-[#FDBA74] font-semibold'
+                              : 'bg-[#9A3412]/12 text-[#9A3412] border-l-2 border-[#9A3412] font-semibold'
+                            : 'hover:bg-black/5 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        {item.label.trim()}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </aside>

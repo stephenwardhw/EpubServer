@@ -1260,7 +1260,9 @@ export function PublicLibrary({
           <div className="flex items-center gap-3">
             <span className="font-serif text-sm text-[#1C1917] dark:text-[#F5F2EB]">Bookshelf</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">Build {meta?.buildVersion || '1.2.0'}</span>
+            <span className="font-mono tabular-nums">
+              Build {meta?.buildVersion || import.meta.env.VITE_APP_VERSION || '1.2.0'}
+            </span>
           </div>
 
           <div className="flex items-center gap-5">

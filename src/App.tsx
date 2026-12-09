@@ -193,7 +193,7 @@ export default function App() {
         <AdminConsole
           user={user}
           hasAdmin={hasAdmin}
-          buildVersion={meta?.buildVersion || '1.2.0'}
+          buildVersion={meta?.buildVersion || import.meta.env.VITE_APP_VERSION || '1.2.0'}
           refreshSignal={refreshSignal}
           onBackToLibrary={() => navigate('library')}
           onOpenAuth={(mode) => openAuthModal(mode)}
@@ -255,7 +255,10 @@ export default function App() {
       {showOpdsModal && <OpdsModal meta={meta} onClose={() => setShowOpdsModal(false)} />}
 
       {showAboutModal && (
-        <AboutModal buildVersion={meta?.buildVersion || '1.2.0'} onClose={() => setShowAboutModal(false)} />
+        <AboutModal
+          buildVersion={meta?.buildVersion || import.meta.env.VITE_APP_VERSION || '1.2.0'}
+          onClose={() => setShowAboutModal(false)}
+        />
       )}
 
       {authModalMode && (
