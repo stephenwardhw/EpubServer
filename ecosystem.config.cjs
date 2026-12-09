@@ -22,10 +22,11 @@ if (process.env.PORT) {
 module.exports = {
   apps: [
     {
-      name: `bookshelf-v${buildVersion}`,
-      script: 'node_modules/tsx/dist/cli.mjs',
-      args: 'server.ts',
+      name: 'bookshelf',
+      script: './server.ts',
       cwd: __dirname,
+      interpreter: 'node',
+      node_args: '--import tsx',
       version: buildVersion,
       instances: 1,
       exec_mode: 'fork',

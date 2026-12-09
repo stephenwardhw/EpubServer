@@ -212,8 +212,12 @@ function applyTypographyToDocument(doc: Document, settings: ReaderTypographySett
       line-height: ${lineHeightStr} !important;
       -webkit-touch-callout: none !important;
       touch-action: none !important;
-      overscroll-behavior-x: contain !important;
+      overscroll-behavior: none !important;
       ${fontCss ? `font-family: ${fontCss} !important;` : ''}
+    }
+    *, *::before, *::after {
+      touch-action: none !important;
+      -webkit-user-drag: none !important;
     }
     ${fontCss ? `p, div, span, li, blockquote, dd, dt, td, th, em, strong, a { font-family: ${fontCss} !important; }` : ''}
     p, li, blockquote, dd, dt {
@@ -715,7 +719,21 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           let touchLastY = 0;
           let touchStartTime = 0;
 
-          const toViewportCoords = (clientX: number, clientY: number) => {
+          const getGestureCoords = (
+            clientX: number,
+            clientY: number,
+            screenX?: number,
+            screenY?: number
+          ) => {
+            if (
+              typeof screenX === 'number' &&
+              typeof screenY === 'number' &&
+              Number.isFinite(screenX) &&
+              Number.isFinite(screenY) &&
+              (screenX !== 0 || screenY !== 0)
+            ) {
+              return { x: screenX, y: screenY };
+            }
             const frameEl = win?.frameElement as HTMLElement | null;
             const rect = frameEl?.getBoundingClientRect();
             return {
@@ -733,9 +751,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           };
 
           const triggerSwipeTurn = (dx: number, dy: number, elapsed: number, pointerType: string): boolean => {
-            const minDistance = pointerType === 'mouse' ? 45 : 32;
-            const maxDuration = pointerType === 'mouse' ? 650 : 1000;
-            const slopeRatio = pointerType === 'mouse' ? 1.35 : 1.1;
+            const minDistance = pointerType === 'mouse' ? 40 : 28;
+            const maxDuration = pointerType === 'mouse' ? 700 : 1200;
+            const slopeRatio = pointerType === 'mouse' ? 1.25 : 1.05;
 
             if (elapsed >= maxDuration || Math.abs(dx) < minDistance || Math.abs(dx) <= Math.abs(dy) * slopeRatio) {
               return false;
@@ -804,12 +822,13 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           const onPointerDown = (e: PointerEvent) => {
             if (!e.isPrimary) return;
             if (e.pointerType === 'mouse' && e.button !== 0) return;
-            const target = e.target as HTMLElement | null;
-            if (target?.closest?.('a, button, input, select, textarea, summary, [role="button"]')) {
+            const rawTarget = e.target as Node | null;
+            const targetEl = rawTarget?.nodeType === 1 ? (rawTarget as HTMLElement) : rawTarget?.parentElement;
+            if (targetEl?.closest?.('a, button, input, select, textarea, summary, [role="button"]')) {
               return;
             }
             clearPress();
-            const vp = toViewportCoords(e.clientX, e.clientY);
+            const vp = getGestureCoords(e.clientX, e.clientY, e.screenX, e.screenY);
             pressActive = true;
             longPressTriggered = false;
             swipeTriggered = false;
@@ -827,7 +846,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
 
           const onPointerMove = (e: PointerEvent) => {
             if (activePointerId !== null && e.pointerId !== activePointerId) return;
-            const vp = toViewportCoords(e.clientX, e.clientY);
+            const vp = getGestureCoords(e.clientX, e.clientY, e.screenX, e.screenY);
             pressLastX = vp.x;
             pressLastY = vp.y;
             if (pressActive && Math.hypot(vp.x - pressStartX, vp.y - pressStartY) > 12) {
@@ -849,13 +868,14 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
 
           const onPointerUp = (e: PointerEvent) => {
             if (activePointerId !== null && e.pointerId !== activePointerId) return;
-            const vp = toViewportCoords(e.clientX, e.clientY);
+            const vp = getGestureCoords(e.clientX, e.clientY, e.screenX, e.screenY);
             finishPointerGesture(vp.x, vp.y);
           };
 
           const onParentWindowPointerUp = (e: PointerEvent) => {
             if (activePointerId === null || e.pointerId !== activePointerId) return;
-            finishPointerGesture(e.clientX, e.clientY);
+            const vp = getGestureCoords(e.clientX, e.clientY, e.screenX, e.screenY);
+            finishPointerGesture(vp.x, vp.y);
           };
 
           const onPointerCancel = () => {
@@ -878,11 +898,12 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               return;
             }
             const t = e.touches[0];
-            const target = e.target as HTMLElement | null;
-            if (target?.closest?.('a, button, input, select, textarea, summary, [role="button"]')) {
+            const rawTarget = e.target as Node | null;
+            const targetEl = rawTarget?.nodeType === 1 ? (rawTarget as HTMLElement) : rawTarget?.parentElement;
+            if (targetEl?.closest?.('a, button, input, select, textarea, summary, [role="button"]')) {
               return;
             }
-            const vp = toViewportCoords(t.clientX, t.clientY);
+            const vp = getGestureCoords(t.clientX, t.clientY, t.screenX, t.screenY);
             touchSwipeId = t.identifier;
             touchStartX = vp.x;
             touchStartY = vp.y;
@@ -909,7 +930,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             if (touchSwipeId === null) return;
             const t = Array.from(e.touches).find((item) => item.identifier === touchSwipeId) || e.touches[0];
             if (!t) return;
-            const vp = toViewportCoords(t.clientX, t.clientY);
+            const vp = getGestureCoords(t.clientX, t.clientY, t.screenX, t.screenY);
             touchLastX = vp.x;
             touchLastY = vp.y;
             const dx = vp.x - touchStartX;
@@ -917,7 +938,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             if (Math.hypot(dx, dy) > 12) {
               clearPress();
             }
-            if (e.cancelable && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+            if (e.cancelable && Math.hypot(dx, dy) > 6 && Math.abs(dx) >= Math.abs(dy)) {
               e.preventDefault();
             }
           };
@@ -928,7 +949,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               const t =
                 Array.from(e.changedTouches).find((item) => item.identifier === touchSwipeId) ||
                 e.changedTouches[0];
-              const vp = t ? toViewportCoords(t.clientX, t.clientY) : { x: touchLastX, y: touchLastY };
+              const vp = t
+                ? getGestureCoords(t.clientX, t.clientY, t.screenX, t.screenY)
+                : { x: touchLastX, y: touchLastY };
               const didSwipe = triggerSwipeTurn(
                 vp.x - touchStartX,
                 vp.y - touchStartY,
@@ -962,8 +985,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           };
 
           const onDragStart = (e: DragEvent) => {
-            const target = e.target as HTMLElement | null;
-            if (!target?.closest?.('a, input, textarea')) {
+            const rawTarget = e.target as Node | null;
+            const targetEl = rawTarget?.nodeType === 1 ? (rawTarget as HTMLElement) : rawTarget?.parentElement;
+            if (!targetEl?.closest?.('a, input, textarea')) {
               e.preventDefault();
             }
           };
@@ -988,17 +1012,17 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             }, 220);
           };
 
-          doc.addEventListener('pointerdown', onPointerDown);
-          doc.addEventListener('pointermove', onPointerMove);
-          doc.addEventListener('pointerup', onPointerUp);
-          doc.addEventListener('pointercancel', onPointerCancel);
-          doc.addEventListener('touchstart', onTouchStart, { passive: true });
-          doc.addEventListener('touchmove', onTouchMove, { passive: false });
-          doc.addEventListener('touchend', onTouchEnd);
-          doc.addEventListener('touchcancel', onTouchCancel);
-          doc.addEventListener('dragstart', onDragStart);
-          doc.addEventListener('contextmenu', onContextMenu);
-          doc.addEventListener('mouseup', onMouseUp);
+          doc.addEventListener('pointerdown', onPointerDown, true);
+          doc.addEventListener('pointermove', onPointerMove, true);
+          doc.addEventListener('pointerup', onPointerUp, true);
+          doc.addEventListener('pointercancel', onPointerCancel, true);
+          doc.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+          doc.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+          doc.addEventListener('touchend', onTouchEnd, true);
+          doc.addEventListener('touchcancel', onTouchCancel, true);
+          doc.addEventListener('dragstart', onDragStart, true);
+          doc.addEventListener('contextmenu', onContextMenu, true);
+          doc.addEventListener('mouseup', onMouseUp, true);
           doc.addEventListener('selectionchange', onSelectionChange);
           window.addEventListener('pointerup', onParentWindowPointerUp);
 
@@ -1007,17 +1031,17 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             if (selTimer) clearTimeout(selTimer);
             if (touchTimer) clearTimeout(touchTimer);
             if (mouseTimer) clearTimeout(mouseTimer);
-            doc.removeEventListener('pointerdown', onPointerDown);
-            doc.removeEventListener('pointermove', onPointerMove);
-            doc.removeEventListener('pointerup', onPointerUp);
-            doc.removeEventListener('pointercancel', onPointerCancel);
-            doc.removeEventListener('touchstart', onTouchStart);
-            doc.removeEventListener('touchmove', onTouchMove);
-            doc.removeEventListener('touchend', onTouchEnd);
-            doc.removeEventListener('touchcancel', onTouchCancel);
-            doc.removeEventListener('dragstart', onDragStart);
-            doc.removeEventListener('contextmenu', onContextMenu);
-            doc.removeEventListener('mouseup', onMouseUp);
+            doc.removeEventListener('pointerdown', onPointerDown, true);
+            doc.removeEventListener('pointermove', onPointerMove, true);
+            doc.removeEventListener('pointerup', onPointerUp, true);
+            doc.removeEventListener('pointercancel', onPointerCancel, true);
+            doc.removeEventListener('touchstart', onTouchStart, { capture: true });
+            doc.removeEventListener('touchmove', onTouchMove, { capture: true });
+            doc.removeEventListener('touchend', onTouchEnd, true);
+            doc.removeEventListener('touchcancel', onTouchCancel, true);
+            doc.removeEventListener('dragstart', onDragStart, true);
+            doc.removeEventListener('contextmenu', onContextMenu, true);
+            doc.removeEventListener('mouseup', onMouseUp, true);
             doc.removeEventListener('selectionchange', onSelectionChange);
             window.removeEventListener('pointerup', onParentWindowPointerUp);
           });
@@ -1940,18 +1964,22 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           onPointerDown={(e) => {
             if (!e.isPrimary) return;
             if (e.pointerType === 'mouse' && e.button !== 0) return;
-            outerSwipeRef.current = { x: e.clientX, y: e.clientY, time: Date.now(), pointerId: e.pointerId };
+            const x = e.screenX || e.clientX;
+            const y = e.screenY || e.clientY;
+            outerSwipeRef.current = { x, y, time: Date.now(), pointerId: e.pointerId };
           }}
           onPointerUp={(e) => {
             const start = outerSwipeRef.current;
             outerSwipeRef.current = null;
             if (!start || start.pointerId !== e.pointerId || loading || error) return;
-            const dx = e.clientX - start.x;
-            const dy = e.clientY - start.y;
+            const endX = e.screenX || e.clientX;
+            const endY = e.screenY || e.clientY;
+            const dx = endX - start.x;
+            const dy = endY - start.y;
             const elapsed = Date.now() - start.time;
-            const minDistance = e.pointerType === 'mouse' ? 45 : 32;
-            const maxDuration = e.pointerType === 'mouse' ? 650 : 1000;
-            const slopeRatio = e.pointerType === 'mouse' ? 1.35 : 1.1;
+            const minDistance = e.pointerType === 'mouse' ? 40 : 28;
+            const maxDuration = e.pointerType === 'mouse' ? 700 : 1200;
+            const slopeRatio = e.pointerType === 'mouse' ? 1.25 : 1.05;
             if (elapsed < maxDuration && Math.abs(dx) >= minDistance && Math.abs(dx) > Math.abs(dy) * slopeRatio) {
               const now = Date.now();
               if (now - lastSwipeAtRef.current < 350) return;
@@ -1971,12 +1999,14 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               return;
             }
             const t = e.touches[0];
+            const x = t.screenX || t.clientX;
+            const y = t.screenY || t.clientY;
             outerTouchRef.current = {
               id: t.identifier,
-              startX: t.clientX,
-              startY: t.clientY,
-              lastX: t.clientX,
-              lastY: t.clientY,
+              startX: x,
+              startY: y,
+              lastX: x,
+              lastY: y,
               time: Date.now(),
             };
           }}
@@ -1985,8 +2015,8 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             if (!active) return;
             const t = Array.from(e.touches).find((item) => item.identifier === active.id) || e.touches[0];
             if (!t) return;
-            active.lastX = t.clientX;
-            active.lastY = t.clientY;
+            active.lastX = t.screenX || t.clientX;
+            active.lastY = t.screenY || t.clientY;
           }}
           onTouchEnd={(e) => {
             const active = outerTouchRef.current;
@@ -1994,12 +2024,12 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             if (!active || loading || error) return;
             const t =
               Array.from(e.changedTouches).find((item) => item.identifier === active.id) || e.changedTouches[0];
-            const endX = t ? t.clientX : active.lastX;
-            const endY = t ? t.clientY : active.lastY;
+            const endX = t ? t.screenX || t.clientX : active.lastX;
+            const endY = t ? t.screenY || t.clientY : active.lastY;
             const dx = endX - active.startX;
             const dy = endY - active.startY;
             const elapsed = Date.now() - active.time;
-            if (elapsed < 1000 && Math.abs(dx) >= 32 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+            if (elapsed < 1200 && Math.abs(dx) >= 28 && Math.abs(dx) > Math.abs(dy) * 1.05) {
               const now = Date.now();
               if (now - lastSwipeAtRef.current < 350) return;
               lastSwipeAtRef.current = now;
@@ -2074,7 +2104,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                     : ''
               }`}
             >
-              <div ref={viewerRef} className="w-full h-full touch-none [&_.epub-container]:touch-none [&_.epub-view]:touch-none" />
+              <div
+                ref={viewerRef}
+                className="w-full h-full touch-none [&_.epub-container]:touch-none [&_.epub-view]:touch-none [&_iframe]:touch-none"
+              />
             </div>
 
             {/* Subtle open-book center spine crease in Two-Page Spread mode */}

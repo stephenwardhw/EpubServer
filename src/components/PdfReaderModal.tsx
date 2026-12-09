@@ -254,11 +254,13 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
       if (container && container.scrollWidth > container.clientWidth + 4) {
         return;
       }
-      const dx = e.clientX - start.x;
-      const dy = e.clientY - start.y;
+      const endX = e.screenX || e.clientX;
+      const endY = e.screenY || e.clientY;
+      const dx = endX - start.x;
+      const dy = endY - start.y;
       const elapsed = Date.now() - start.time;
-      const minDist = start.pointerType === 'mouse' ? 40 : 32;
-      if (elapsed < 1000 && Math.abs(dx) >= minDist && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      const minDist = start.pointerType === 'mouse' ? 40 : 28;
+      if (elapsed < 1200 && Math.abs(dx) >= minDist && Math.abs(dx) > Math.abs(dy) * 1.05) {
         const now = Date.now();
         if (now - lastSwipeAtRef.current < 350) return;
         lastSwipeAtRef.current = now;
@@ -371,8 +373,8 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           if (!e.isPrimary) return;
           if (e.pointerType === 'mouse' && e.button !== 0) return;
           swipeStartRef.current = {
-            x: e.clientX,
-            y: e.clientY,
+            x: e.screenX || e.clientX,
+            y: e.screenY || e.clientY,
             time: Date.now(),
             pointerId: e.pointerId,
             pointerType: e.pointerType || 'mouse',
@@ -386,11 +388,13 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           if (container && container.scrollWidth > container.clientWidth + 4) {
             return;
           }
-          const dx = e.clientX - start.x;
-          const dy = e.clientY - start.y;
+          const endX = e.screenX || e.clientX;
+          const endY = e.screenY || e.clientY;
+          const dx = endX - start.x;
+          const dy = endY - start.y;
           const elapsed = Date.now() - start.time;
-          const minDist = start.pointerType === 'mouse' ? 40 : 32;
-          if (elapsed < 1000 && Math.abs(dx) >= minDist && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          const minDist = start.pointerType === 'mouse' ? 40 : 28;
+          if (elapsed < 1200 && Math.abs(dx) >= minDist && Math.abs(dx) > Math.abs(dy) * 1.05) {
             const now = Date.now();
             if (now - lastSwipeAtRef.current < 350) return;
             lastSwipeAtRef.current = now;
@@ -408,12 +412,14 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
             return;
           }
           const t = e.touches[0];
+          const x = t.screenX || t.clientX;
+          const y = t.screenY || t.clientY;
           touchSwipeRef.current = {
             id: t.identifier,
-            startX: t.clientX,
-            startY: t.clientY,
-            lastX: t.clientX,
-            lastY: t.clientY,
+            startX: x,
+            startY: y,
+            lastX: x,
+            lastY: y,
             time: Date.now(),
           };
         }}
@@ -422,8 +428,8 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           if (!active) return;
           const t = Array.from(e.touches).find((item) => item.identifier === active.id) || e.touches[0];
           if (!t) return;
-          active.lastX = t.clientX;
-          active.lastY = t.clientY;
+          active.lastX = t.screenX || t.clientX;
+          active.lastY = t.screenY || t.clientY;
         }}
         onTouchEnd={(e) => {
           const active = touchSwipeRef.current;
@@ -435,12 +441,12 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           }
           const t =
             Array.from(e.changedTouches).find((item) => item.identifier === active.id) || e.changedTouches[0];
-          const endX = t ? t.clientX : active.lastX;
-          const endY = t ? t.clientY : active.lastY;
+          const endX = t ? t.screenX || t.clientX : active.lastX;
+          const endY = t ? t.screenY || t.clientY : active.lastY;
           const dx = endX - active.startX;
           const dy = endY - active.startY;
           const elapsed = Date.now() - active.time;
-          if (elapsed < 1000 && Math.abs(dx) >= 32 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          if (elapsed < 1200 && Math.abs(dx) >= 28 && Math.abs(dx) > Math.abs(dy) * 1.05) {
             const now = Date.now();
             if (now - lastSwipeAtRef.current < 350) return;
             lastSwipeAtRef.current = now;
@@ -450,7 +456,24 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           }
         }}
         onTouchCancel={() => {
+          const active = touchSwipeRef.current;
           touchSwipeRef.current = null;
+          if (!active || loading || error) return;
+          const container = stageContainerRef.current;
+          if (container && container.scrollWidth > container.clientWidth + 4) {
+            return;
+          }
+          const dx = active.lastX - active.startX;
+          const dy = active.lastY - active.startY;
+          const elapsed = Date.now() - active.time;
+          if (elapsed < 1200 && Math.abs(dx) >= 28 && Math.abs(dx) > Math.abs(dy) * 1.05) {
+            const now = Date.now();
+            if (now - lastSwipeAtRef.current < 350) return;
+            lastSwipeAtRef.current = now;
+            suppressClickUntilRef.current = now + 550;
+            if (dx < 0) goToPage('prev');
+            else goToPage('next');
+          }
         }}
         onClick={(e) => {
           if (loading || error) return;
@@ -462,7 +485,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           else goToPage('next');
         }}
         className={`flex-1 min-h-0 min-w-0 overflow-auto overscroll-contain flex p-2 sm:p-6 select-none ${
-          userZoom <= 1 ? 'touch-none' : 'touch-pan-x touch-pan-y'
+          userZoom <= 1 ? 'touch-none [&_canvas]:touch-none' : 'touch-pan-x touch-pan-y'
         }`}
       >
         {loading ? (

@@ -150,8 +150,8 @@ In **Admin Console**:
 
 The repository includes an `ecosystem.config.cjs` configured for production deployment:
 
-- App name: `bookshelf-v<BUILD_VERSION>` (for example, `bookshelf-v1.2.0` shown in `pm2 list`)
-- Entry script: `node_modules/tsx/dist/cli.mjs server.ts`
+- App name: `bookshelf` (displays `BUILD_VERSION` / `package.json` version in `pm2 list` `version` column)
+- Entry script: `./server.ts` with `node --import tsx`
 - Mode: `fork` with **`instances: 1`** (single instance is required so the background watch-folder worker thread, SQLite connections, and in-memory signed stream tickets stay consistent)
 - Memory guard: `max_memory_restart: '512M'`
 - Environment: Loads `PORT` and `BUILD_VERSION` from `.env` and sets `NODE_ENV=production`
@@ -175,24 +175,24 @@ pm2 start ecosystem.config.cjs
 ### Common PM2 Commands
 
 ```bash
-# View process status, build version name, uptime, CPU, and memory
+# View process status, version column, uptime, CPU, and memory
 pm2 list
 
 # Stream combined stdout/stderr logs
-pm2 logs ecosystem.config.cjs
+pm2 logs bookshelf
 
 # Show last 200 log lines without streaming
-pm2 logs ecosystem.config.cjs --lines 200 --nostream
+pm2 logs bookshelf --lines 200 --nostream
 
 # Monitor live resource usage
 pm2 monit
 
 # Restart after changing .env or rebuilding ./dist
-pm2 restart ecosystem.config.cjs --update-env
+pm2 restart bookshelf --update-env
 
 # Stop or remove from PM2 process list
-pm2 stop ecosystem.config.cjs
-pm2 delete ecosystem.config.cjs
+pm2 stop bookshelf
+pm2 delete bookshelf
 ```
 
 ### Updating an Existing PM2 Deployment
@@ -201,7 +201,7 @@ pm2 delete ecosystem.config.cjs
 git pull
 npm install
 npm run build
-pm2 restart ecosystem.config.cjs --update-env
+pm2 restart bookshelf --update-env
 ```
 
 ### Auto-Start on System Reboot
