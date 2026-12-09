@@ -24,6 +24,7 @@ import {
   config,
   ensureDirectories,
   formatBookDownloadFilename,
+  getBuildVersion,
   getFormatFromExtension,
   getMimeTypeForFormat,
   isAudiobookFormat,
@@ -208,8 +209,9 @@ async function startServer() {
     const baseUrl = getRequestBaseUrl(req);
     const vpn = await getVpnStatus(req);
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
-      buildVersion: config.buildVersion,
+      buildVersion: getBuildVersion(),
       publicCatalogOpen: config.publicCatalogOpen,
       privateServer: config.privateServer,
       smtpConfigured: isSmtpConfigured(),
@@ -1100,7 +1102,7 @@ async function startServer() {
       : 0;
 
     res.json({
-      buildVersion: config.buildVersion,
+      buildVersion: getBuildVersion(),
       stats: {
         totalBooks: Number(totalBooksRow?.count || 0),
         epubCount: Number(epubRow?.count || 0),
@@ -1893,7 +1895,7 @@ async function startServer() {
   }
 
   httpServer.listen(config.port, '0.0.0.0', () => {
-    logInfo('server', `Bookshelf v${config.buildVersion} listening on http://0.0.0.0:${config.port}`);
+    logInfo('server', `Bookshelf v${getBuildVersion()} listening on http://0.0.0.0:${config.port}`);
     logInfo(
       'database',
       `Active driver: ${dbStatus.activeClient}${dbStatus.fallbackReason ? ` (${dbStatus.fallbackReason})` : ''}`

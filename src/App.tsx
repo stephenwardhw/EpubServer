@@ -17,6 +17,26 @@ function readInitialRoute(): 'library' | 'admin' {
   return window.location.pathname.startsWith('/admin') ? 'admin' : 'library';
 }
 
+function parseSemver(v: string | undefined): [number, number, number] | null {
+  if (!v) return null;
+  const match = v.trim().match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function resolveDisplayBuildVersion(serverVersion?: string, bundledVersion?: string): string {
+  const s = parseSemver(serverVersion);
+  const b = parseSemver(bundledVersion);
+  if (s && b) {
+    for (let i = 0; i < 3; i++) {
+      if (b[i] > s[i]) return bundledVersion!.trim();
+      if (s[i] > b[i]) return serverVersion!.trim();
+    }
+    return serverVersion!.trim();
+  }
+  return serverVersion?.trim() || bundledVersion?.trim() || '1.2.0';
+}
+
 export default function App() {
   const [route, setRoute] = useState<'library' | 'admin'>(readInitialRoute);
   const [meta, setMeta] = useState<ServerMeta | null>(null);
@@ -165,7 +185,10 @@ export default function App() {
         onScrollToSection={scrollToSection}
         onOpenOpds={() => setShowOpdsModal(true)}
         onOpenAuth={() => openAuthModal()}
-        onOpenAbout={() => setShowAboutModal(true)}
+        onOpenAbout={() => {
+          setShowAboutModal(true);
+          void refreshMetaAndAuth();
+        }}
         onSignOut={handleSignOut}
         user={user}
       />
@@ -193,7 +216,7 @@ export default function App() {
         <AdminConsole
           user={user}
           hasAdmin={hasAdmin}
-          buildVersion={meta?.buildVersion || import.meta.env.VITE_APP_VERSION || '1.2.0'}
+          buildVersion={resolveDisplayBuildVersion(meta?.buildVersion, import.meta.env.VITE_APP_VERSION)}
           refreshSignal={refreshSignal}
           onBackToLibrary={() => navigate('library')}
           onOpenAuth={(mode) => openAuthModal(mode)}
@@ -256,7 +279,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          buildVersion={meta?.buildVersion || import.meta.env.VITE_APP_VERSION || '1.2.0'}
+          buildVersion={resolveDisplayBuildVersion(meta?.buildVersion, import.meta.env.VITE_APP_VERSION)}
           onClose={() => setShowAboutModal(false)}
         />
       )}

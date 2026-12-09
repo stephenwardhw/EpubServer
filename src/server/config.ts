@@ -7,16 +7,25 @@ dotenv.config();
 
 const rootDir = process.cwd();
 
-function readPackageVersion(): string {
+function readPackageVersion(): string | null {
   try {
     const pkgPath = path.resolve(rootDir, 'package.json');
     const raw = fs.readFileSync(pkgPath, 'utf-8');
     const parsed = JSON.parse(raw) as { version?: string };
-    if (parsed.version && /^\d+\.\d+\.\d+$/.test(parsed.version)) {
-      return parsed.version;
+    if (parsed.version && /^\d+\.\d+\.\d+$/.test(parsed.version.trim())) {
+      return parsed.version.trim();
     }
   } catch {
     // Fallback below
+  }
+  return null;
+}
+
+export function getBuildVersion(): string {
+  const pkgVersion = readPackageVersion();
+  if (pkgVersion) return pkgVersion;
+  if (process.env.BUILD_VERSION && /^\d+\.\d+\.\d+$/.test(process.env.BUILD_VERSION.trim())) {
+    return process.env.BUILD_VERSION.trim();
   }
   return '1.2.0';
 }
@@ -41,10 +50,7 @@ function resolveDbClient(): 'mysql' | 'sqlite' {
 export const config = {
   rootDir,
   port: Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 3000,
-  buildVersion:
-    process.env.BUILD_VERSION && /^\d+\.\d+\.\d+$/.test(process.env.BUILD_VERSION.trim())
-      ? process.env.BUILD_VERSION.trim()
-      : readPackageVersion(),
+  buildVersion: getBuildVersion(),
   dbClient: resolveDbClient(),
   mysql: {
     host: process.env.DB_HOST || '127.0.0.1',

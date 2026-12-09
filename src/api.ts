@@ -70,7 +70,7 @@ async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T>
 }
 
 export async function fetchServerMeta(): Promise<ServerMeta> {
-  return apiRequest<ServerMeta>('/api/meta');
+  return apiRequest<ServerMeta>('/api/meta', { cache: 'no-store' });
 }
 
 export async function fetchAuthStatus(): Promise<{
