@@ -86,6 +86,25 @@ function scoreBookQuality(b: DuplicateCandidateRow): number {
   return score;
 }
 
+export function makeDuplicatePairKey(idA: number, idB: number): string {
+  const a = Math.min(idA, idB);
+  const b = Math.max(idA, idB);
+  return `${a}:${b}`;
+}
+
+export function expandBookIdsToPairs(bookIds: number[]): Array<[number, number]> {
+  const uniqueSorted = Array.from(
+    new Set(bookIds.filter((id) => Number.isInteger(id) && id > 0))
+  ).sort((a, b) => a - b);
+  const pairs: Array<[number, number]> = [];
+  for (let i = 0; i < uniqueSorted.length; i++) {
+    for (let j = i + 1; j < uniqueSorted.length; j++) {
+      pairs.push([uniqueSorted[i], uniqueSorted[j]]);
+    }
+  }
+  return pairs;
+}
+
 export interface DuplicateGroupResult<T> {
   groupKey: string;
   reason: string;
@@ -95,7 +114,8 @@ export interface DuplicateGroupResult<T> {
 
 export function detectDuplicateBookGroups<Row extends DuplicateCandidateRow, T>(
   rows: Row[],
-  serialize: (row: Row) => T
+  serialize: (row: Row) => T,
+  excludedPairKeys?: ReadonlySet<string>
 ): Array<DuplicateGroupResult<T>> {
   const n = rows.length;
   if (n < 2) return [];
@@ -138,6 +158,9 @@ export function detectDuplicateBookGroups<Row extends DuplicateCandidateRow, T>(
 
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
+      if (excludedPairKeys && excludedPairKeys.has(makeDuplicatePairKey(rows[i].id, rows[j].id))) {
+        continue;
+      }
       const a = norm[i];
       const b = norm[j];
 

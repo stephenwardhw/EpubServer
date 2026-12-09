@@ -264,6 +264,18 @@ async function createSchema(): Promise<void> {
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
+
+    await mysqlPool.query(`
+      CREATE TABLE IF NOT EXISTS duplicate_exclusions (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        book_id_a INT NOT NULL,
+        book_id_b INT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uniq_dup_pair (book_id_a, book_id_b),
+        CONSTRAINT fk_de_book_a FOREIGN KEY (book_id_a) REFERENCES books(id) ON DELETE CASCADE,
+        CONSTRAINT fk_de_book_b FOREIGN KEY (book_id_b) REFERENCES books(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
   } else if (sqliteDb) {
     sqliteDb.exec(`
       CREATE TABLE IF NOT EXISTS users (
@@ -330,6 +342,16 @@ async function createSchema(): Promise<void> {
         setting_key TEXT PRIMARY KEY,
         setting_value TEXT NOT NULL,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS duplicate_exclusions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        book_id_a INTEGER NOT NULL,
+        book_id_b INTEGER NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (book_id_a, book_id_b),
+        FOREIGN KEY (book_id_a) REFERENCES books(id) ON DELETE CASCADE,
+        FOREIGN KEY (book_id_b) REFERENCES books(id) ON DELETE CASCADE
       );
     `);
   }

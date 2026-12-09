@@ -18,6 +18,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Shield,
@@ -32,6 +33,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   batchAssignBooksSeries,
   batchUpdateBooksGenre,
+  clearIgnoredDuplicates,
   createAdminUser,
   deleteAdminBook,
   deleteAdminUser,
@@ -45,6 +47,7 @@ import {
   fetchAdminOverview,
   fetchAdminUsers,
   fetchWatcherStatus,
+  ignoreDuplicateGroup,
   reorderSeriesBooks,
   runInboxScan,
   saveAdminSettings,
@@ -242,9 +245,12 @@ export function AdminConsole({
   const [dupGroups, setDupGroups] = useState<DuplicateGroup[]>([]);
   const [dupTotalScanned, setDupTotalScanned] = useState(0);
   const [dupTotalExtra, setDupTotalExtra] = useState(0);
+  const [dupIgnoredCount, setDupIgnoredCount] = useState(0);
   const [dupLoading, setDupLoading] = useState(false);
   const [dupSelectedKeep, setDupSelectedKeep] = useState<Record<string, number>>({});
   const [dupDeletingKey, setDupDeletingKey] = useState<string | null>(null);
+  const [dupIgnoringKey, setDupIgnoringKey] = useState<string | null>(null);
+  const [dupClearingIgnored, setDupClearingIgnored] = useState(false);
 
   // Security & settings form
   const [settingsForm, setSettingsForm] = useState({
@@ -265,6 +271,7 @@ export function AdminConsole({
       setDupGroups(res.groups);
       setDupTotalScanned(res.totalBooksScanned);
       setDupTotalExtra(res.totalExtraCopies);
+      setDupIgnoredCount(res.ignoredCount || 0);
       setDupSelectedKeep((prev) => {
         const next: Record<string, number> = {};
         for (const group of res.groups) {
@@ -927,6 +934,41 @@ export function AdminConsole({
       setError(err instanceof Error ? err.message : 'Failed to remove duplicates');
     } finally {
       setDupDeletingKey(null);
+    }
+  };
+
+  const handleIgnoreDuplicateGroup = async (group: DuplicateGroup) => {
+    const ids = group.books.map((b) => b.id);
+    if (ids.length < 2) return;
+    setDupIgnoringKey(group.groupKey);
+    setError('');
+    try {
+      await ignoreDuplicateGroup(ids);
+      showNotice(
+        ids.length === 2
+          ? 'Marked as not duplicates — keeping both books.'
+          : `Marked all ${ids.length} books as separate titles — keeping all.`
+      );
+      await Promise.all([loadAdminData(), loadDuplicates()]);
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to mark books as non-duplicates');
+    } finally {
+      setDupIgnoringKey(null);
+    }
+  };
+
+  const handleClearIgnoredDuplicates = async () => {
+    setDupClearingIgnored(true);
+    setError('');
+    try {
+      await clearIgnoredDuplicates();
+      showNotice('Restored ignored duplicate pairs and re-scanned catalogue.');
+      await Promise.all([loadAdminData(), loadDuplicates()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to restore ignored pairs');
+    } finally {
+      setDupClearingIgnored(false);
     }
   };
 
@@ -1919,11 +1961,23 @@ export function AdminConsole({
                   from disk and database.
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <span className="text-xs font-mono tabular-nums text-stone-500">
                   {dupGroups.length} {dupGroups.length === 1 ? 'group' : 'groups'} · {dupTotalExtra} extra{' '}
                   {dupTotalExtra === 1 ? 'copy' : 'copies'}
                 </span>
+                {dupIgnoredCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={dupClearingIgnored || dupLoading}
+                    onClick={handleClearIgnoredDuplicates}
+                    className="px-3 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    title="Restore previously ignored non-duplicate pairs so they appear in future scans"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    {dupClearingIgnored ? 'Restoring...' : `Restore Ignored (${dupIgnoredCount})`}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={dupLoading}
@@ -1952,6 +2006,8 @@ export function AdminConsole({
                 {dupPagination.pagedItems.map((group) => {
                   const keepId = dupSelectedKeep[group.groupKey] || group.suggestedKeepId;
                   const extrasCount = group.books.filter((b) => b.id !== keepId).length;
+                  const isGroupBusy =
+                    dupDeletingKey === group.groupKey || dupIgnoringKey === group.groupKey;
                   return (
                     <div
                       key={group.groupKey}
@@ -1967,17 +2023,33 @@ export function AdminConsole({
                             <span className="font-mono tabular-nums">{group.books.length} copies</span>
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          disabled={dupDeletingKey === group.groupKey || extrasCount === 0}
-                          onClick={() => handleDeleteDuplicateExtras(group)}
-                          className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          {dupDeletingKey === group.groupKey
-                            ? 'Deleting Extras...'
-                            : `Delete ${extrasCount} Extra ${extrasCount === 1 ? 'Copy' : 'Copies'}`}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isGroupBusy}
+                            onClick={() => handleIgnoreDuplicateGroup(group)}
+                            className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                            title="Mark these books as separate titles so they stay in your library and are excluded from future duplicate suggestions"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            {dupIgnoringKey === group.groupKey
+                              ? 'Saving...'
+                              : group.books.length === 2
+                                ? 'Not Duplicates · Keep Both'
+                                : 'Not Duplicates · Keep All'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isGroupBusy || extrasCount === 0}
+                            onClick={() => handleDeleteDuplicateExtras(group)}
+                            className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {dupDeletingKey === group.groupKey
+                              ? 'Deleting Extras...'
+                              : `Delete ${extrasCount} Extra ${extrasCount === 1 ? 'Copy' : 'Copies'}`}
+                          </button>
+                        </div>
                       </div>
 
                       <div className="divide-y divide-stone-200 dark:divide-stone-800">

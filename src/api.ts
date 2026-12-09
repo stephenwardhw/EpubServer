@@ -535,8 +535,24 @@ export async function fetchAdminDuplicates(): Promise<{
   groups: DuplicateGroup[];
   totalBooksScanned: number;
   totalExtraCopies: number;
+  ignoredCount?: number;
 }> {
   return apiRequest('/api/admin/duplicates');
+}
+
+export async function ignoreDuplicateGroup(
+  bookIds: number[]
+): Promise<{ ok: boolean; addedPairsCount: number; totalIgnoredPairs: number }> {
+  return apiRequest('/api/admin/duplicates/ignore', {
+    method: 'POST',
+    body: JSON.stringify({ bookIds }),
+  });
+}
+
+export async function clearIgnoredDuplicates(): Promise<{ ok: boolean }> {
+  return apiRequest('/api/admin/duplicates/clear-ignored', {
+    method: 'POST',
+  });
 }
 
 export async function deleteDuplicateBatch(bookIds: number[]): Promise<{ ok: boolean; deletedCount: number }> {

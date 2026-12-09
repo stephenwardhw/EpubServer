@@ -41,7 +41,11 @@ import {
   removeAudioBundleForZip,
 } from './src/server/audioBundle.ts';
 import { dbAll, dbGet, dbRun, dbStatus, getSetting, initDatabase, setSetting } from './src/server/db.ts';
-import { detectDuplicateBookGroups } from './src/server/duplicates.ts';
+import {
+  detectDuplicateBookGroups,
+  expandBookIdsToPairs,
+  makeDuplicatePairKey,
+} from './src/server/duplicates.ts';
 import { streamFileWithRange } from './src/server/httpStream.ts';
 import { downloadFreeBookToCatalogue, sanitizeFilename, searchFreeInternetBooks } from './src/server/internetBooks.ts';
 import { logError, logInfo } from './src/server/logger.ts';
@@ -1095,7 +1099,17 @@ async function startServer() {
     const scanIntervalMinutes = Number(intervalSetting || config.scanIntervalMinutes);
 
     const allBooksForDup = await dbAll<BookRow>('SELECT * FROM books ORDER BY id ASC');
-    const duplicateGroups = detectDuplicateBookGroups(allBooksForDup, (row) => serializeBook(row));
+    const excludedPairRows = await dbAll<{ book_id_a: number; book_id_b: number }>(
+      'SELECT book_id_a, book_id_b FROM duplicate_exclusions'
+    );
+    const excludedPairKeys = new Set(
+      excludedPairRows.map((r) => makeDuplicatePairKey(r.book_id_a, r.book_id_b))
+    );
+    const duplicateGroups = detectDuplicateBookGroups(
+      allBooksForDup,
+      (row) => serializeBook(row),
+      excludedPairKeys
+    );
 
     const inboxPendingCount = fs.existsSync(config.watchDir)
       ? collectBookFiles(config.watchDir, config.watchDir).length
@@ -1129,14 +1143,76 @@ async function startServer() {
   });
 
   adminRouter.get('/duplicates', async (_req, res) => {
-    const allBooks = await dbAll<BookRow>('SELECT * FROM books ORDER BY id ASC');
-    const groups = detectDuplicateBookGroups(allBooks, (row) => serializeBook(row));
+    const [allBooks, excludedPairRows] = await Promise.all([
+      dbAll<BookRow>('SELECT * FROM books ORDER BY id ASC'),
+      dbAll<{ book_id_a: number; book_id_b: number }>('SELECT book_id_a, book_id_b FROM duplicate_exclusions'),
+    ]);
+    const excludedPairKeys = new Set(
+      excludedPairRows.map((r) => makeDuplicatePairKey(r.book_id_a, r.book_id_b))
+    );
+    const groups = detectDuplicateBookGroups(allBooks, (row) => serializeBook(row), excludedPairKeys);
     const totalExtraCopies = groups.reduce((acc, g) => acc + Math.max(0, g.books.length - 1), 0);
     res.json({
       groups,
       totalBooksScanned: allBooks.length,
       totalExtraCopies,
+      ignoredCount: excludedPairRows.length,
     });
+  });
+
+  adminRouter.post('/duplicates/ignore', async (req, res) => {
+    const rawIds: unknown[] = Array.isArray(req.body?.bookIds) ? req.body.bookIds : [];
+    const candidateIds = Array.from(
+      new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))
+    );
+    if (candidateIds.length < 2) {
+      res.status(400).json({ error: 'Provide at least two valid book IDs to mark as not duplicates.' });
+      return;
+    }
+
+    const existingIds: number[] = [];
+    for (const id of candidateIds) {
+      const row = await dbGet<{ id: number }>('SELECT id FROM books WHERE id = ?', [id]);
+      if (row) existingIds.push(row.id);
+    }
+
+    const pairs = expandBookIdsToPairs(existingIds);
+    if (pairs.length === 0) {
+      res.status(400).json({ error: 'Need at least two existing books to ignore duplicate group.' });
+      return;
+    }
+
+    let addedPairsCount = 0;
+    for (const [bookIdA, bookIdB] of pairs) {
+      const already = await dbGet<{ id: number }>(
+        'SELECT id FROM duplicate_exclusions WHERE book_id_a = ? AND book_id_b = ?',
+        [bookIdA, bookIdB]
+      );
+      if (!already) {
+        await dbRun('INSERT INTO duplicate_exclusions (book_id_a, book_id_b) VALUES (?, ?)', [
+          bookIdA,
+          bookIdB,
+        ]);
+        addedPairsCount++;
+      }
+    }
+
+    const totalRow = await dbGet<{ count: number }>('SELECT COUNT(*) as count FROM duplicate_exclusions');
+    logInfo(
+      'duplicates',
+      `Marked ${existingIds.length} book(s) as not duplicates (${addedPairsCount} pair exclusion(s) saved).`
+    );
+    res.json({
+      ok: true,
+      addedPairsCount,
+      totalIgnoredPairs: Number(totalRow?.count || 0),
+    });
+  });
+
+  adminRouter.post('/duplicates/clear-ignored', async (_req, res) => {
+    await dbRun('DELETE FROM duplicate_exclusions');
+    logInfo('duplicates', 'Cleared all ignored non-duplicate book pair exclusions.');
+    res.json({ ok: true });
   });
 
   adminRouter.post('/duplicates/delete-batch', async (req, res) => {
