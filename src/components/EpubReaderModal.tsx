@@ -56,6 +56,9 @@ interface ReaderTypographySettings {
   fontSize: number;
   lineHeight: number;
   paragraphSpacing: number;
+  justifyText: boolean;
+  indentFirstLine: boolean;
+  textTone: number;
 }
 
 interface SelectionMenuState {
@@ -96,6 +99,48 @@ const THEME_STYLES: Record<
       'linear-gradient(90deg, rgba(0,0,0,0.45) 0%, #1F1F23 8%, #18181B 88%, rgba(255,255,255,0.09) 95%, rgba(0,0,0,0.5) 100%)',
   },
 };
+
+const THEME_RGB: Record<ReaderTheme, { fg: [number, number, number]; bg: [number, number, number] }> = {
+  paper: { fg: [28, 25, 23], bg: [251, 249, 245] },
+  sepia: { fg: [59, 46, 30], bg: [242, 231, 211] },
+  night: { fg: [228, 228, 231], bg: [24, 24, 27] },
+};
+
+function mixRgb(a: [number, number, number], b: [number, number, number], ratio: number): string {
+  const t = Math.max(0, Math.min(1, ratio));
+  const r = Math.round(a[0] + (b[0] - a[0]) * t);
+  const g = Math.round(a[1] + (b[1] - a[1]) * t);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
+function resolveThemeTextStyle(theme: ReaderTheme, textTone: number): { color: string; strokePx: number } {
+  const clamped = clampNumber(textTone, -50, 50, 0);
+  const { fg, bg } = THEME_RGB[theme];
+  if (clamped === 0) {
+    return { color: THEME_STYLES[theme].fg, strokePx: 0 };
+  }
+
+  const amt = Math.abs(clamped) / 50;
+  if (theme === 'night') {
+    if (clamped < 0) {
+      return { color: mixRgb(fg, [255, 255, 255], amt), strokePx: 0 };
+    }
+    return { color: mixRgb(fg, [102, 102, 112], amt), strokePx: 0 };
+  }
+
+  if (clamped < 0) {
+    return { color: mixRgb(fg, bg, amt * 0.62), strokePx: 0 };
+  }
+
+  const strokePx = amt > 0.3 ? Number((((amt - 0.3) / 0.7) * 0.25).toFixed(2)) : 0;
+  return { color: mixRgb(fg, [0, 0, 0], amt), strokePx };
+}
+
+function formatTextToneLabel(textTone: number): string {
+  if (textTone === 0) return 'Default';
+  return textTone < 0 ? `${Math.abs(textTone * 2)}% Lighter` : `${textTone * 2}% Darker`;
+}
 
 const FONT_OPTIONS: Array<{
   id: ReaderFontFamily;
@@ -156,6 +201,9 @@ function getDefaultSettings(): ReaderTypographySettings {
     fontSize: defaultFontSize,
     lineHeight: 1.6,
     paragraphSpacing: 0.8,
+    justifyText: false,
+    indentFirstLine: false,
+    textTone: 0,
   };
 }
 
@@ -185,6 +233,10 @@ function loadSavedSettings(): ReaderTypographySettings {
       fontSize: Math.round(clampNumber(parsed.fontSize, 12, 32, defaults.fontSize)),
       lineHeight: Number(clampNumber(parsed.lineHeight, 1.15, 2.2, defaults.lineHeight).toFixed(2)),
       paragraphSpacing: Number(clampNumber(parsed.paragraphSpacing, 0, 2, defaults.paragraphSpacing).toFixed(1)),
+      justifyText: typeof parsed.justifyText === 'boolean' ? parsed.justifyText : defaults.justifyText,
+      indentFirstLine:
+        typeof parsed.indentFirstLine === 'boolean' ? parsed.indentFirstLine : defaults.indentFirstLine,
+      textTone: Math.round(clampNumber(parsed.textTone, -50, 50, defaults.textTone)),
     };
   } catch {
     return defaults;
@@ -275,16 +327,54 @@ function applyTypographyToDocument(doc: Document, settings: ReaderTypographySett
         el.style.removeProperty('font-size');
       }
 
+      if (el.tagName === 'FONT' && el.hasAttribute('color')) {
+        if (settings.textTone !== 0) {
+          const col = el.getAttribute('color');
+          if (col && !el.dataset.origFontColor) {
+            el.dataset.origFontColor = col;
+          }
+          el.removeAttribute('color');
+        } else if (el.dataset.origFontColor) {
+          el.setAttribute('color', el.dataset.origFontColor);
+        }
+      }
+
+      if (settings.textTone !== 0) {
+        if (el.style.color) {
+          if (!el.dataset.origColor) {
+            el.dataset.origColor = el.style.color;
+          }
+          el.style.removeProperty('color');
+        }
+      } else if (el.dataset.origColor) {
+        el.style.color = el.dataset.origColor;
+      }
+
       if (el.style.lineHeight) {
         el.style.removeProperty('line-height');
       }
+
+      if (el.tagName === 'P' || el.tagName === 'LI' || el.tagName === 'BLOCKQUOTE' || el.tagName === 'DD') {
+        if (el.style.textAlign && (el.style.textAlign === 'justify' || el.style.textAlign === 'left')) {
+          el.style.removeProperty('text-align');
+        }
+        if (el.style.textIndent) {
+          el.style.removeProperty('text-indent');
+        }
+      }
     });
   }
+
+  const resolvedText = resolveThemeTextStyle(settings.theme, settings.textTone);
+  const textAlignRule = settings.justifyText ? 'justify' : 'left';
+  const textIndentRule = settings.indentFirstLine ? '1.5em' : '0';
 
   styleEl.textContent = `
     html, body {
       font-size: ${baseSize}px !important;
       line-height: ${lineHeightStr} !important;
+      color: ${resolvedText.color} !important;
+      ${resolvedText.strokePx > 0 ? `-webkit-text-stroke: ${resolvedText.strokePx}px currentColor;` : ''}
       -webkit-touch-callout: none !important;
       touch-action: none !important;
       overscroll-behavior: none !important;
@@ -301,11 +391,26 @@ function applyTypographyToDocument(doc: Document, settings: ReaderTypographySett
            }`
         : ''
     }
+    ${
+      settings.textTone !== 0
+        ? `html body *:not(a):not(a *):not(code):not(pre):not(svg):not(svg *) {
+             color: ${resolvedText.color} !important;
+             ${resolvedText.strokePx > 0 ? `-webkit-text-stroke: ${resolvedText.strokePx}px currentColor;` : ''}
+           }`
+        : ''
+    }
     html body *:not(h1):not(h1 *):not(h2):not(h2 *):not(h3):not(h3 *):not(h4):not(h4 *):not(h5):not(h5 *):not(h6):not(h6 *):not(small):not(sub):not(sup):not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *) {
       font-size: ${baseSize}px !important;
     }
     html body p, html body div, html body span, html body li, html body blockquote, html body dd, html body dt, html body td, html body th, html body figcaption, html body section, html body article {
       line-height: ${lineHeightStr} !important;
+    }
+    html body p:not(.center):not([align="center"]):not([style*="center"]):not([style*="right"]),
+    html body li:not(.center):not([align="center"]):not([style*="center"]):not([style*="right"]),
+    html body blockquote:not(.center):not([align="center"]):not([style*="center"]):not([style*="right"]),
+    html body dd:not(.center):not([align="center"]):not([style*="center"]):not([style*="right"]) {
+      text-align: ${textAlignRule} !important;
+      ${settings.justifyText ? 'hyphens: auto; -webkit-hyphens: auto;' : ''}
     }
     html body h1, html body h1 * {
       font-size: ${h1Size}px !important;
@@ -335,6 +440,9 @@ function applyTypographyToDocument(doc: Document, settings: ReaderTypographySett
     html body p {
       margin-top: 0 !important;
       margin-bottom: ${paragraphGapStr}em !important;
+    }
+    html body p:not(.center):not([align="center"]):not([style*="center"]):not([style*="right"]) {
+      text-indent: ${textIndentRule} !important;
     }
     html body p + p {
       margin-top: 0 !important;
@@ -685,6 +793,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const [fontSize, setFontSize] = useState<number>(initialSettings.fontSize);
   const [lineHeight, setLineHeight] = useState<number>(initialSettings.lineHeight);
   const [paragraphSpacing, setParagraphSpacing] = useState<number>(initialSettings.paragraphSpacing);
+  const [justifyText, setJustifyText] = useState<boolean>(initialSettings.justifyText);
+  const [indentFirstLine, setIndentFirstLine] = useState<boolean>(initialSettings.indentFirstLine);
+  const [textTone, setTextTone] = useState<number>(initialSettings.textTone);
 
   const {
     keepScreenOn,
@@ -750,6 +861,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     fontSize,
     lineHeight,
     paragraphSpacing,
+    justifyText,
+    indentFirstLine,
+    textTone,
   };
   const typographyRef = useRef<ReaderTypographySettings>(typographySettings);
   typographyRef.current = typographySettings;
@@ -785,12 +899,21 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     try {
       window.localStorage.setItem(
         SETTINGS_STORAGE_KEY,
-        JSON.stringify({ theme, fontFamily, fontSize, lineHeight, paragraphSpacing })
+        JSON.stringify({
+          theme,
+          fontFamily,
+          fontSize,
+          lineHeight,
+          paragraphSpacing,
+          justifyText,
+          indentFirstLine,
+          textTone,
+        })
       );
     } catch {
       // Ignore storage errors
     }
-  }, [theme, fontFamily, fontSize, lineHeight, paragraphSpacing]);
+  }, [theme, fontFamily, fontSize, lineHeight, paragraphSpacing, justifyText, indentFirstLine, textTone]);
 
   const persistEpubProgress = useCallback(
     (cfi: string, pct: number) => {
@@ -1076,6 +1199,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         const preFontCss = getFontCssFamily(preSettings.fontFamily);
         if (preFontCss) {
           rendition.themes.override('font-family', preFontCss, true);
+        }
+        if (preSettings.textTone !== 0) {
+          const resolvedPreText = resolveThemeTextStyle(preSettings.theme, preSettings.textTone);
+          rendition.themes.override('color', resolvedPreText.color, true);
         }
 
         // Apply latest typography & attach press/selection listeners inside every chapter iframe
@@ -1667,7 +1794,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         }
 
         const currentSettings = typographyRef.current;
-        appliedTypographyKeyRef.current = `${currentSettings.fontFamily}|${currentSettings.fontSize}|${currentSettings.lineHeight}|${currentSettings.paragraphSpacing}`;
+        appliedTypographyKeyRef.current = `${currentSettings.fontFamily}|${currentSettings.fontSize}|${currentSettings.lineHeight}|${currentSettings.paragraphSpacing}|${currentSettings.justifyText}|${currentSettings.indentFirstLine}`;
         const viewerContainer = viewerRef.current;
         if (viewerContainer) {
           const rect = viewerContainer.getBoundingClientRect();
@@ -1888,7 +2015,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     };
   }, [twoPageView, loading, showToc]);
 
-  // Live-update theme, font family, font size, line height, and paragraph spacing
+  // Live-update theme, text contrast/tone, font family, font size, line height, paragraph spacing, justification, and indentation
   useEffect(() => {
     const rendition = renditionRef.current;
     if (!rendition) return;
@@ -1899,6 +2026,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       fontSize,
       lineHeight,
       paragraphSpacing,
+      justifyText,
+      indentFirstLine,
+      textTone,
     };
 
     rendition.themes.select(theme);
@@ -1914,6 +2044,13 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       themesWithRemove.removeOverride?.('font-family');
     }
 
+    if (textTone !== 0) {
+      const resolvedText = resolveThemeTextStyle(theme, textTone);
+      rendition.themes.override('color', resolvedText.color, true);
+    } else {
+      themesWithRemove.removeOverride?.('color');
+    }
+
     try {
       getRenditionContents(rendition).forEach((contents) => {
         if (contents?.document) {
@@ -1924,7 +2061,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       // Ignore transient content update errors
     }
 
-    const nextKey = `${fontFamily}|${fontSize}|${lineHeight}|${paragraphSpacing}`;
+    const nextKey = `${fontFamily}|${fontSize}|${lineHeight}|${paragraphSpacing}|${justifyText}|${indentFirstLine}`;
     const prevKey = appliedTypographyKeyRef.current;
     if (loading || prevKey === null) {
       appliedTypographyKeyRef.current = nextKey;
@@ -1951,7 +2088,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       }, 40);
       return () => clearTimeout(timer);
     }
-  }, [theme, fontFamily, fontSize, lineHeight, paragraphSpacing, loading]);
+  }, [theme, fontFamily, fontSize, lineHeight, paragraphSpacing, justifyText, indentFirstLine, textTone, loading]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -1980,6 +2117,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     setFontSize(defaults.fontSize);
     setLineHeight(defaults.lineHeight);
     setParagraphSpacing(defaults.paragraphSpacing);
+    setJustifyText(defaults.justifyText);
+    setIndentFirstLine(defaults.indentFirstLine);
+    setTextTone(defaults.textTone);
     resetDisplaySettings();
   };
 
@@ -2252,21 +2392,40 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               <div
                 className={`relative rounded-xl border border-current/15 p-4 overflow-hidden ${themeCfg.container}`}
               >
-                <div
-                  style={{
-                    fontFamily: activeFontOption.cssFamily || undefined,
-                    fontSize: `${Math.min(fontSize, 24)}px`,
-                    lineHeight,
-                  }}
-                >
-                  <p style={{ marginBottom: `${paragraphSpacing}em` }}>
-                    The morning sun slanted through the library window, illuminating rows of well-worn volumes along the
-                    oak shelves.
-                  </p>
-                  <p className="mb-0">
-                    Adjusting line and paragraph spacing makes long chapters easier on the eyes across every screen.
-                  </p>
-                </div>
+                {(() => {
+                  const previewText = resolveThemeTextStyle(theme, textTone);
+                  return (
+                    <div
+                      style={{
+                        fontFamily: activeFontOption.cssFamily || undefined,
+                        fontSize: `${Math.min(fontSize, 24)}px`,
+                        lineHeight,
+                        color: previewText.color,
+                        WebkitTextStroke:
+                          previewText.strokePx > 0 ? `${previewText.strokePx}px currentColor` : undefined,
+                        textAlign: justifyText ? 'justify' : 'left',
+                      }}
+                    >
+                      <p
+                        style={{
+                          marginBottom: `${paragraphSpacing}em`,
+                          textIndent: indentFirstLine ? '1.5em' : '0',
+                        }}
+                      >
+                        The morning sun slanted through the library window, illuminating rows of well-worn volumes along
+                        the oak shelves.
+                      </p>
+                      <p
+                        className="mb-0"
+                        style={{
+                          textIndent: indentFirstLine ? '1.5em' : '0',
+                        }}
+                      >
+                        Adjusting line and paragraph spacing makes long chapters easier on the eyes across every screen.
+                      </p>
+                    </div>
+                  );
+                })()}
                 {dimmingOpacity > 0 && (
                   <div
                     aria-hidden="true"
@@ -2616,6 +2775,112 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                     {preset.label} ({preset.val}em)
                   </button>
                 ))}
+              </div>
+            </div>
+
+            {/* Text Shade (Lighten / Darken) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="reader-text-tone-slider" className="text-xs font-mono uppercase tracking-wider opacity-70">
+                  Text Shade
+                </label>
+                <span className="text-xs font-mono tabular-nums font-semibold">
+                  {formatTextToneLabel(textTone)}
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setTextTone((v) => Math.max(-50, v - 5))}
+                  aria-label="Lighten text"
+                  title="Lighten text"
+                  className="px-2.5 py-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0 text-[11px] font-medium"
+                >
+                  Lighter
+                </button>
+                <input
+                  id="reader-text-tone-slider"
+                  type="range"
+                  min={-50}
+                  max={50}
+                  step={5}
+                  value={textTone}
+                  onChange={(e) => setTextTone(Number(e.target.value))}
+                  className="flex-1 accent-[#9A3412] cursor-pointer"
+                />
+                <button
+                  type="button"
+                  onClick={() => setTextTone((v) => Math.min(50, v + 5))}
+                  aria-label="Darken text"
+                  title="Darken text"
+                  className="px-2.5 py-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0 text-[11px] font-medium"
+                >
+                  Darker
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {[
+                  { label: 'Soft', val: -35 },
+                  { label: 'Light', val: -15 },
+                  { label: 'Default', val: 0 },
+                  { label: 'Dark', val: 25 },
+                  { label: 'Deepest', val: 50 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setTextTone(preset.val)}
+                    className={`px-2.5 py-1 rounded-md border text-[11px] font-mono cursor-pointer ${
+                      textTone === preset.val
+                        ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                        : 'border-current/20 hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Paragraph Formatting Options */}
+            <div className="space-y-2.5">
+              <span className="block text-xs font-mono uppercase tracking-wider opacity-70">
+                Paragraph Formatting
+              </span>
+              <div className="space-y-2 rounded-xl border border-current/15 p-3.5 bg-black/[0.02] dark:bg-white/[0.03]">
+                <label className="flex items-start gap-3 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={justifyText}
+                    onChange={(e) => setJustifyText(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded accent-[#9A3412] cursor-pointer shrink-0"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium leading-tight">Justify text</span>
+                    <span className="block text-xs opacity-65 mt-0.5">
+                      Aligns paragraph text evenly to both left and right margins.
+                    </span>
+                  </span>
+                </label>
+
+                <div className="border-t border-current/10 pt-2.5">
+                  <label className="flex items-start gap-3 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={indentFirstLine}
+                      onChange={(e) => setIndentFirstLine(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded accent-[#9A3412] cursor-pointer shrink-0"
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-medium leading-tight">
+                        Indent first line of paragraphs
+                      </span>
+                      <span className="block text-xs opacity-65 mt-0.5">
+                        Adds a traditional first-line indent at the start of each paragraph.
+                      </span>
+                    </span>
+                  </label>
+                </div>
               </div>
             </div>
 
