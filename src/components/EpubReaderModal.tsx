@@ -3067,24 +3067,31 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       </div>
 
       {/* Footer Navigation & Progress */}
-      <div className="min-h-14 py-1.5 px-3 sm:px-6 border-t border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-2.5 sm:gap-4 text-xs shrink-0">
+      <div className="min-h-13 sm:min-h-14 py-1.5 px-2 sm:px-6 border-t border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-2 sm:gap-4 text-xs shrink-0">
         <button
           type="button"
           onClick={() => turnPage('prev')}
-          className="md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-current/20 cursor-pointer shrink-0"
+          aria-label="Previous page"
+          className="md:hidden inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1.5 rounded border border-current/20 cursor-pointer shrink-0"
         >
-          <ChevronLeft className="w-3.5 h-3.5" /> Prev
+          <ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+          <span className="hidden sm:inline">Prev</span>
         </button>
 
-        <div className="flex-1 min-w-0 max-w-xl mx-auto flex flex-col gap-1">
+        <div className="flex-1 min-w-0 max-w-xl mx-auto flex flex-col gap-0.5 sm:gap-1">
           {chapterLocation && (
-            <div className="flex items-center justify-center gap-1.5 font-mono tabular-nums text-[11px] opacity-80 truncate">
-              <span className="sm:hidden truncate">
-                Ch. {chapterLocation.endPage > chapterLocation.page
-                  ? `${chapterLocation.page}–${chapterLocation.endPage}`
-                  : chapterLocation.page}
-                /{chapterLocation.total} · {chapterLocation.pagesLeft} left
-                {chapterTimeLeftLabel ? ` · ${chapterTimeLeftLabel}` : ''}
+            <div className="flex items-center justify-center font-mono tabular-nums text-[11px] opacity-80 min-w-0">
+              <span className="sm:hidden inline-flex items-center justify-center gap-1.5 min-w-0 max-w-full">
+                <span className="truncate">
+                  Ch. {chapterLocation.endPage > chapterLocation.page
+                    ? `${chapterLocation.page}–${chapterLocation.endPage}`
+                    : chapterLocation.page}
+                  /{chapterLocation.total}
+                  {!chapterTimeLeftLabel && ` · ${chapterLocation.pagesLeft}p left`}
+                </span>
+                {chapterTimeLeftLabel && (
+                  <span className="shrink-0 whitespace-nowrap">· {chapterTimeLeftLabel} left</span>
+                )}
               </span>
               <span className="hidden sm:inline truncate">
                 {chapterLocation.endPage > chapterLocation.page
@@ -3099,14 +3106,14 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             </div>
           )}
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <div className="flex-1 h-1 bg-current/15 rounded-full overflow-hidden">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <div className="flex-1 min-w-[2.5rem] h-1 bg-current/15 rounded-full overflow-hidden">
               <div
                 className="h-full bg-[#9A3412] transition-all duration-200"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
-            <span className="font-mono tabular-nums opacity-75 whitespace-nowrap text-[11px]">
+            <span className="font-mono tabular-nums opacity-75 whitespace-nowrap text-[11px] shrink-0">
               {progressPct}%
               {bookTimeLeftLabel && (
                 <>
@@ -3122,9 +3129,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         <button
           type="button"
           onClick={() => turnPage('next')}
-          className="md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-current/20 cursor-pointer shrink-0"
+          aria-label="Next page"
+          className="md:hidden inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1.5 rounded border border-current/20 cursor-pointer shrink-0"
         >
-          Next <ChevronRight className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Next</span>
+          <ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
         </button>
       </div>
 

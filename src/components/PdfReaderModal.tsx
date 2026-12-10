@@ -740,22 +740,26 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
         )}
       </div>
 
-      <div className="h-12 px-3 sm:px-6 border-t border-stone-700 flex items-center justify-between sm:justify-center gap-2 sm:gap-4 text-xs shrink-0">
+      <div className="h-12 px-2 sm:px-6 border-t border-stone-700 flex items-center justify-between sm:justify-center gap-1.5 sm:gap-4 text-xs shrink-0">
         <button
           type="button"
           disabled={!canGoPrev}
           onClick={() => goToPage('prev')}
-          className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer shrink-0"
+          aria-label="Previous page"
+          className="inline-flex items-center justify-center gap-1 px-2 sm:px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer shrink-0"
         >
-          <ChevronLeft className="w-3.5 h-3.5" /> Prev
+          <ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+          <span className="hidden sm:inline">Prev</span>
         </button>
 
-        <span className="font-mono tabular-nums text-stone-300 whitespace-nowrap truncate">
-          <span className="sm:hidden">
-            {twoPageView && rightPageNum ? `${leftPageNum}–${rightPageNum}` : leftPageNum} / {totalPages || 1} · {progressPct}%
-            {bookTimeLeftLabel ? ` · ${bookTimeLeftLabel}` : ''}
+        <span className="font-mono tabular-nums text-stone-300 whitespace-nowrap min-w-0 flex items-center justify-center">
+          <span className="sm:hidden inline-flex items-center gap-1 min-w-0 max-w-full text-[11px]">
+            <span className="truncate">
+              {twoPageView && rightPageNum ? `${leftPageNum}–${rightPageNum}` : leftPageNum}/{totalPages || 1} · {progressPct}%
+            </span>
+            {bookTimeLeftLabel && <span className="shrink-0">· {bookTimeLeftLabel}</span>}
           </span>
-          <span className="hidden sm:inline">
+          <span className="hidden sm:inline truncate">
             {twoPageView && rightPageNum
               ? `Pages ${leftPageNum}–${rightPageNum} of ${totalPages || 1}`
               : `Page ${leftPageNum} of ${totalPages || 1}`}{' '}
@@ -768,9 +772,11 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           type="button"
           disabled={!canGoNext}
           onClick={() => goToPage('next')}
-          className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer shrink-0"
+          aria-label="Next page"
+          className="inline-flex items-center justify-center gap-1 px-2 sm:px-3 py-1.5 rounded border border-stone-700 disabled:opacity-40 hover:bg-white/10 cursor-pointer shrink-0"
         >
-          Next <ChevronRight className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Next</span>
+          <ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
         </button>
       </div>
 
