@@ -15,7 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { cacheBookForOffline, clearReadingProgress, downloadBookFile, fetchBooks } from '../api';
+import {
+  cacheBookForOffline,
+  clearReadingProgress,
+  downloadBookFile,
+  fetchBooks,
+  prefetchCurrentEpubs,
+  prefetchEpubBook,
+} from '../api';
 import { useOfflineBookIds, useOnlineStatus } from '../hooks/usePWAInstall';
 import { isAudiobookFormat, type Book, type FacetItem, type ServerMeta, type User } from '../types';
 import { BookCover } from './BookCover';
@@ -272,6 +279,18 @@ export function PublicLibrary({
       .slice(0, 4);
   }, [books, user]);
 
+  // Background-download current EPUBs (Continue Reading & last-opened) so opening the reader is instant on slow networks
+  useEffect(() => {
+    if (loading || authRequiredError || requiresReaderAuthForDownload || books.length === 0) return;
+    prefetchCurrentEpubs(continueReadingBooks, books);
+  }, [books, continueReadingBooks, loading, authRequiredError, requiresReaderAuthForDownload]);
+
+  // Background-download the EPUB being inspected in the detail dialog while the reader glances at metadata
+  useEffect(() => {
+    if (!selectedBook || selectedBook.format !== 'epub' || requiresReaderAuthForDownload) return;
+    prefetchEpubBook(selectedBook, 'front');
+  }, [selectedBook, requiresReaderAuthForDownload]);
+
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col">
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-10 md:py-14 space-y-12">
@@ -396,6 +415,16 @@ export function PublicLibrary({
                         <button
                           type="button"
                           onClick={() => onReadBook(book)}
+                          onMouseEnter={() => {
+                            if (!requiresReaderAuthForDownload && book.format === 'epub') {
+                              prefetchEpubBook(book, 'front');
+                            }
+                          }}
+                          onFocus={() => {
+                            if (!requiresReaderAuthForDownload && book.format === 'epub') {
+                              prefetchEpubBook(book, 'front');
+                            }
+                          }}
                           className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer pt-0.5"
                         >
                           {isAudio ? <Headphones className="w-3.5 h-3.5" /> : <BookOpen className="w-3.5 h-3.5" />}
@@ -928,6 +957,16 @@ export function PublicLibrary({
                     <button
                       type="button"
                       onClick={() => onReadBook(book)}
+                      onMouseEnter={() => {
+                        if (!requiresReaderAuthForDownload && book.format === 'epub') {
+                          prefetchEpubBook(book, 'front');
+                        }
+                      }}
+                      onFocus={() => {
+                        if (!requiresReaderAuthForDownload && book.format === 'epub') {
+                          prefetchEpubBook(book, 'front');
+                        }
+                      }}
                       className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer py-1 whitespace-nowrap"
                     >
                       {isAudiobookFormat(book.format) ? (

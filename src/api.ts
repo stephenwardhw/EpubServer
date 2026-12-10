@@ -3,10 +3,12 @@ import {
   cacheCurrentBookExplicitly,
   canonicalContentUrl,
   clearQueuedOfflineProgress,
+  fetchBookBinaryWithCache,
   getCachedBookContentResponse,
-  putBookContentResponseInCache,
+  prefetchEpubBookInBackground,
   queueOfflineProgress,
   readPendingProgressMap,
+  scheduleCurrentEpubPrefetch,
 } from './offlineCache';
 import {
   AUDIOBOOK_FORMATS,
@@ -209,32 +211,27 @@ async function parseBinaryError(resp: Response, fallback: string): Promise<Error
   return err;
 }
 
-export async function fetchBookBinary(bookId: number): Promise<ArrayBuffer> {
-  const headers = new Headers();
-  if (authToken) {
-    headers.set('Authorization', `Bearer ${authToken}`);
+export async function fetchBookBinary(
+  bookId: number,
+  options?: {
+    expectedFileSize?: number;
+    onDownloadProgress?: (loadedBytes: number, totalBytes: number) => void;
   }
-  try {
-    const resp = await fetch(canonicalContentUrl(bookId), { headers });
-    if (resp.ok) {
-      await putBookContentResponseInCache(bookId, resp);
-      return resp.arrayBuffer();
-    }
-    if (resp.status >= 500) {
-      const cached = await getCachedBookContentResponse(bookId);
-      if (cached) return cached.arrayBuffer();
-    }
-    throw await parseBinaryError(resp, 'Unable to load book content');
-  } catch (err) {
-    if (err instanceof Error && 'status' in err && typeof err.status === 'number' && err.status < 500) {
-      throw err;
-    }
-    const cached = await getCachedBookContentResponse(bookId);
-    if (cached) {
-      return cached.arrayBuffer();
-    }
-    throw err instanceof Error ? err : new Error('Unable to load book content while offline.');
-  }
+): Promise<ArrayBuffer> {
+  return fetchBookBinaryWithCache({
+    bookId,
+    authToken,
+    expectedFileSize: options?.expectedFileSize,
+    onDownloadProgress: options?.onDownloadProgress,
+  });
+}
+
+export function prefetchEpubBook(book: Book | null | undefined, priority: 'front' | 'back' = 'front'): void {
+  prefetchEpubBookInBackground(book, authToken, { priority });
+}
+
+export function prefetchCurrentEpubs(continueReadingBooks: Book[], allBooks: Book[]): void {
+  scheduleCurrentEpubPrefetch(continueReadingBooks, allBooks, authToken);
 }
 
 export async function fetchAudioStreamUrl(bookId: number): Promise<string> {

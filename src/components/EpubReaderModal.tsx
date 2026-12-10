@@ -23,6 +23,11 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadBookFile, fetchBookBinary, lookupDictionaryWord, saveReadingProgress } from '../api';
 import {
+  loadCachedEpubLocations,
+  recordLastOpenedEpubId,
+  saveCachedEpubLocations,
+} from '../offlineCache';
+import {
   BRIGHTNESS_PRESETS,
   MAX_READER_BRIGHTNESS,
   MIN_READER_BRIGHTNESS,
@@ -626,6 +631,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   isSignedInRef.current = isSignedIn;
 
   const [loading, setLoading] = useState(true);
+  const [downloadProgress, setDownloadProgress] = useState<{ loadedBytes: number; totalBytes: number } | null>(null);
   const [error, setError] = useState('');
   const [toc, setToc] = useState<NavItem[]>([]);
   const [showToc, setShowToc] = useState(false);
@@ -876,13 +882,23 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   useEffect(() => {
     let active = true;
     let mountedBook: EpubJsBook | null = null;
+    let locationsTimer: number | null = null;
     const cleanupContentListeners: Array<() => void> = [];
 
     async function loadEpub() {
       setLoading(true);
+      setDownloadProgress(null);
       setError('');
+      recordLastOpenedEpubId(book.id);
       try {
-        const buffer = await fetchBookBinary(book.id);
+        const buffer = await fetchBookBinary(book.id, {
+          expectedFileSize: book.fileSize,
+          onDownloadProgress: (loadedBytes, totalBytes) => {
+            if (active) {
+              setDownloadProgress({ loadedBytes, totalBytes });
+            }
+          },
+        });
         if (!active || !viewerRef.current) return;
 
         mountedBook = ePub(buffer);
@@ -1283,32 +1299,23 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         });
 
         await mountedBook.ready;
-        const nav = await mountedBook.loaded.navigation;
+        const [nav, cachedLocationsJson] = await Promise.all([
+          mountedBook.loaded.navigation,
+          loadCachedEpubLocations(book.id, book.fileSize),
+        ]);
         if (active) {
           setToc(nav.toc || []);
         }
 
-        mountedBook.locations
-          .generate(1024)
-          .then(() => {
-            if (!active || !mountedBook) return;
-            const currentLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
-            const cfi = currentLoc?.start?.cfi || '';
-            const href = currentLoc?.start?.href || '';
-            const chLoc = extractChapterLocation(currentLoc);
-            if (chLoc) setChapterLocation(chLoc);
-            const matched = findChapterForHref(nav.toc || [], href);
-            if (matched) {
-              setCurrentChapter(matched.label);
-              setCurrentChapterHref(matched.href);
-            }
-            if (cfi) {
-              const pct = computeEpubPercentage(mountedBook, cfi, href, currentLoc?.start?.percentage);
-              setProgressPct(pct);
-              persistEpubProgress(cfi, pct);
-            }
-          })
-          .catch(() => {});
+        let loadedCachedLocations = false;
+        if (cachedLocationsJson) {
+          try {
+            mountedBook.locations.load(cachedLocationsJson);
+            loadedCachedLocations = mountedBook.locations.length() > 0;
+          } catch {
+            loadedCachedLocations = false;
+          }
+        }
 
         rendition.on('relocated', (location: RenditionLocationLike) => {
           if (!mountedBook) return;
@@ -1400,10 +1407,63 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         const currentSettings = typographyRef.current;
         rendition.themes.select(currentSettings.theme);
         rendition.themes.fontSize(`${currentSettings.fontSize}px`);
-        if (active) setLoading(false);
+        if (active) {
+          setDownloadProgress(null);
+          setLoading(false);
+        }
+
+        // Generate & cache global CFI locations in the background after initial page paint
+        if (!loadedCachedLocations && active && mountedBook) {
+          const scheduleLocations = () => {
+            if (!active || !mountedBook) return;
+            mountedBook.locations
+              .generate(1024)
+              .then(() => {
+                if (!mountedBook) return;
+                try {
+                  const serialized = mountedBook.locations.save();
+                  if (serialized) {
+                    void saveCachedEpubLocations(book.id, book.fileSize, serialized);
+                  }
+                } catch {
+                  // Ignore locations serialization errors
+                }
+                if (!active) return;
+                const currentLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
+                const cfi = currentLoc?.start?.cfi || '';
+                const href = currentLoc?.start?.href || '';
+                const chLoc = extractChapterLocation(currentLoc);
+                if (chLoc) setChapterLocation(chLoc);
+                const matched = findChapterForHref(nav.toc || [], href);
+                if (matched) {
+                  setCurrentChapter(matched.label);
+                  setCurrentChapterHref(matched.href);
+                }
+                if (cfi) {
+                  const pct = computeEpubPercentage(mountedBook, cfi, href, currentLoc?.start?.percentage);
+                  setProgressPct(pct);
+                  persistEpubProgress(cfi, pct);
+                }
+              })
+              .catch(() => {});
+          };
+
+          const winIdle = window as Window & {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+          };
+          locationsTimer = window.setTimeout(() => {
+            if (!active) return;
+            if (typeof winIdle.requestIdleCallback === 'function') {
+              winIdle.requestIdleCallback(scheduleLocations, { timeout: 1500 });
+            } else {
+              scheduleLocations();
+            }
+          }, 150);
+        }
       } catch (err) {
         if (active) {
           setError(err instanceof Error ? err.message : 'Unable to render EPUB file.');
+          setDownloadProgress(null);
           setLoading(false);
         }
       }
@@ -1413,6 +1473,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
 
     return () => {
       active = false;
+      if (locationsTimer !== null) {
+        window.clearTimeout(locationsTimer);
+      }
       cleanupContentListeners.forEach((fn) => fn());
       if (mountedBook) {
         mountedBook.destroy();
@@ -2451,8 +2514,24 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             }`}
           >
             {loading && (
-              <div className="absolute inset-0 flex items-center justify-center text-sm opacity-70 z-20">
-                Opening volume...
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 px-6 text-center text-sm z-20">
+                <span className="opacity-75">
+                  {downloadProgress && downloadProgress.loadedBytes > 0
+                    ? downloadProgress.totalBytes > 0
+                      ? `Downloading EPUB · ${(downloadProgress.loadedBytes / (1024 * 1024)).toFixed(1)} / ${(downloadProgress.totalBytes / (1024 * 1024)).toFixed(1)} MB (${Math.min(100, Math.round((downloadProgress.loadedBytes / downloadProgress.totalBytes) * 100))}%)`
+                      : `Downloading EPUB · ${(downloadProgress.loadedBytes / (1024 * 1024)).toFixed(1)} MB`
+                    : 'Opening volume...'}
+                </span>
+                {downloadProgress && downloadProgress.totalBytes > 0 && (
+                  <div className="w-48 h-1 rounded-full bg-current/15 overflow-hidden">
+                    <div
+                      className="h-full bg-[#9A3412] transition-all duration-150"
+                      style={{
+                        width: `${Math.min(100, Math.round((downloadProgress.loadedBytes / downloadProgress.totalBytes) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             )}
             {error && (
