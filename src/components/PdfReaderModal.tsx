@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadBookFile, fetchBookBinary, saveReadingProgress } from '../api';
+import { recordLocalReadingProgress, resolveEffectiveBookProgress } from '../offlineCache';
 import {
   BRIGHTNESS_PRESETS,
   MAX_READER_BRIGHTNESS,
@@ -49,7 +50,8 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const isSignedInRef = useRef(isSignedIn);
   isSignedInRef.current = isSignedIn;
 
-  const initialPage = Math.max(1, Number(book.progress?.location || 1) || 1);
+  const initialResolvedProgress = resolveEffectiveBookProgress(book);
+  const initialPage = Math.max(1, Number(initialResolvedProgress?.location || 1) || 1);
   const [pageNum, setPageNum] = useState(initialPage);
   const [totalPages, setTotalPages] = useState(0);
   const [twoPageView, setTwoPageView] = useState<boolean>(() =>
@@ -249,8 +251,9 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           if (cancelled) return;
         }
 
+        const pct = Math.min(100, Math.round(((rightPageNum ?? leftPageNum) / totalPages) * 100));
+        recordLocalReadingProgress(book.id, String(leftPageNum), pct);
         if (isSignedInRef.current) {
-          const pct = Math.min(100, Math.round(((rightPageNum ?? leftPageNum) / totalPages) * 100));
           saveReadingProgress(book.id, String(leftPageNum), pct)
             .then(() => onProgressUpdated?.())
             .catch(() => {});
@@ -266,13 +269,26 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
     };
   }, [leftPageNum, rightPageNum, twoPageView, userZoom, stageSize, totalPages, book.id, onProgressUpdated]);
 
+  const handleClose = useCallback(() => {
+    if (totalPages > 0) {
+      const pct = Math.min(100, Math.round(((rightPageNum ?? leftPageNum) / totalPages) * 100));
+      recordLocalReadingProgress(book.id, String(leftPageNum), pct);
+      if (isSignedInRef.current) {
+        saveReadingProgress(book.id, String(leftPageNum), pct)
+          .then(() => onProgressUpdated?.())
+          .catch(() => {});
+      }
+    }
+    onClose();
+  }, [book.id, leftPageNum, rightPageNum, totalPages, onClose, onProgressUpdated]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (showSettings) {
           setShowSettings(false);
         } else {
-          onClose();
+          handleClose();
         }
         return;
       }
@@ -282,7 +298,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [goToPage, onClose, showSettings]);
+  }, [goToPage, handleClose, showSettings]);
 
   useEffect(() => {
     const onWindowPointerUp = (e: PointerEvent) => {
@@ -408,7 +424,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="p-2 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
             title="Close PDF Reader"
           >

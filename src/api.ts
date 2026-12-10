@@ -2,12 +2,14 @@ import {
   applyPendingOfflineProgressToBooks,
   cacheCurrentBookExplicitly,
   canonicalContentUrl,
+  clearLocalReadingProgress,
   clearQueuedOfflineProgress,
   fetchBookBinaryWithCache,
   getCachedBookContentResponse,
   prefetchEpubBookInBackground,
   queueOfflineProgress,
   readPendingProgressMap,
+  recordLocalReadingProgress,
   scheduleCurrentEpubPrefetch,
 } from './offlineCache';
 import {
@@ -302,6 +304,8 @@ export async function downloadBookFile(book: Book): Promise<void> {
 }
 
 export async function saveReadingProgress(bookId: number, location: string, percentage: number): Promise<void> {
+  if (!location) return;
+  recordLocalReadingProgress(bookId, location, percentage);
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     queueOfflineProgress(bookId, location, percentage);
     return;
@@ -352,6 +356,7 @@ export async function cacheBookForOffline(book: Book, signal?: AbortSignal): Pro
 
 export async function clearReadingProgress(bookId: number): Promise<void> {
   clearQueuedOfflineProgress(bookId);
+  clearLocalReadingProgress(bookId);
   await apiRequest(`/api/books/${bookId}/progress`, { method: 'DELETE' });
 }
 

@@ -12,6 +12,7 @@ import { PdfReaderModal } from './components/PdfReaderModal';
 import { PublicLibrary } from './components/PublicLibrary';
 import { TopBar } from './components/TopBar';
 import { isAudiobookFormat, type Book, type ServerMeta, type User } from './types';
+import { resolveEffectiveBookProgress, setLocalProgressUserId } from './offlineCache';
 
 function readInitialRoute(): 'library' | 'admin' {
   return window.location.pathname.startsWith('/admin') ? 'admin' : 'library';
@@ -124,6 +125,10 @@ export default function App() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  useEffect(() => {
+    setLocalProgressUserId(user?.id ?? null);
+  }, [user?.id]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -240,7 +245,8 @@ export default function App() {
               );
               return;
             }
-            setActiveBook(book);
+            const latestProgress = resolveEffectiveBookProgress(book);
+            setActiveBook(latestProgress ? { ...book, progress: latestProgress } : book);
           }}
           onOpenOpds={() => setShowOpdsModal(true)}
           onOpenAuth={(reason) => openAuthModal(hasAdmin ? 'login' : 'setup-admin', reason)}

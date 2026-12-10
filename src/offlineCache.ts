@@ -7,15 +7,23 @@ export const OFFLINE_CACHE_EVENT = 'folio-offline-cache-changed';
 export const OFFLINE_PROGRESS_EVENT = 'folio-offline-progress-changed';
 
 const PROGRESS_QUEUE_STORAGE_KEY = 'folio_offline_progress_v1';
+const LOCAL_PROGRESS_STORAGE_KEY = 'folio_local_progress_v1';
 const LAST_OPENED_EPUB_STORAGE_KEY = 'bookshelf_last_epub_id_v1';
 const MAX_PREFETCH_EPUB_BYTES = 150 * 1024 * 1024;
 const PREFETCH_IDLE_DELAY_MS = 450;
+
+let activeProgressScope = 'guest';
 
 export interface PendingProgressEntry {
   bookId: number;
   location: string;
   percentage: number;
   updatedAt: string;
+  scope?: string;
+}
+
+export function setLocalProgressUserId(userId: number | null | undefined): void {
+  activeProgressScope = userId && Number.isInteger(userId) && userId > 0 ? `user:${userId}` : 'guest';
 }
 
 type DownloadProgressListener = (loadedBytes: number, totalBytes: number) => void;
@@ -631,10 +639,10 @@ export async function cacheCurrentBookExplicitly(
 }
 
 // Offline progress persistence & automatic resync when connection returns
-export function readPendingProgressMap(): Record<number, PendingProgressEntry> {
+function readScopedProgressMap(storageKey: string): Record<number, PendingProgressEntry> {
   if (typeof window === 'undefined') return {};
   try {
-    const raw = window.localStorage.getItem(PROGRESS_QUEUE_STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, PendingProgressEntry>;
     const clean: Record<number, PendingProgressEntry> = {};
@@ -646,12 +654,53 @@ export function readPendingProgressMap(): Record<number, PendingProgressEntry> {
           location: v.location,
           percentage: Math.max(0, Math.min(100, Number(v.percentage) || 0)),
           updatedAt: v.updatedAt || new Date().toISOString(),
+          scope: typeof v.scope === 'string' ? v.scope : undefined,
         };
       }
     }
     return clean;
   } catch {
     return {};
+  }
+}
+
+export function readPendingProgressMap(): Record<number, PendingProgressEntry> {
+  return readScopedProgressMap(PROGRESS_QUEUE_STORAGE_KEY);
+}
+
+export function readLocalProgressMap(): Record<number, PendingProgressEntry> {
+  return readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
+}
+
+export function recordLocalReadingProgress(bookId: number, location: string, percentage: number): void {
+  if (typeof window === 'undefined' || !location) return;
+  try {
+    const map = readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
+    map[bookId] = {
+      bookId,
+      location,
+      percentage: Math.max(0, Math.min(100, Math.round(Number(percentage) || 0))),
+      updatedAt: new Date().toISOString(),
+      scope: activeProgressScope,
+    };
+    window.localStorage.setItem(LOCAL_PROGRESS_STORAGE_KEY, JSON.stringify(map));
+    dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearLocalReadingProgress(bookId: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const map = readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
+    if (map[bookId]) {
+      delete map[bookId];
+      window.localStorage.setItem(LOCAL_PROGRESS_STORAGE_KEY, JSON.stringify(map));
+      dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
+    }
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -664,6 +713,7 @@ export function queueOfflineProgress(bookId: number, location: string, percentag
       location,
       percentage: Math.max(0, Math.min(100, Math.round(Number(percentage) || 0))),
       updatedAt: new Date().toISOString(),
+      scope: activeProgressScope,
     };
     window.localStorage.setItem(PROGRESS_QUEUE_STORAGE_KEY, JSON.stringify(map));
     dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
@@ -690,26 +740,70 @@ export function getPendingProgressCount(): number {
   return Object.keys(readPendingProgressMap()).length;
 }
 
+function parseProgressTimestampMs(ts: string | undefined): number {
+  if (!ts) return 0;
+  const iso = ts.includes('T') ? ts : `${ts.replace(' ', 'T')}Z`;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isLocalEntryMatchingScope(entry: PendingProgressEntry | undefined): boolean {
+  if (!entry) return false;
+  if (!entry.scope) return true;
+  if (entry.scope === activeProgressScope) return true;
+  // Allow upgrading a guest reading session into the signed-in scope only if there's no user mismatch
+  return entry.scope === 'guest' && activeProgressScope !== 'guest';
+}
+
+export function resolveEffectiveBookProgress(
+  book: Book
+): { location: string; percentage: number; updatedAt?: string } | null {
+  const localMap = readLocalProgressMap();
+  const pendingMap = readPendingProgressMap();
+  const localEntry = isLocalEntryMatchingScope(localMap[book.id]) ? localMap[book.id] : undefined;
+  const pendingEntry = isLocalEntryMatchingScope(pendingMap[book.id]) ? pendingMap[book.id] : undefined;
+
+  let candidate: PendingProgressEntry | undefined = localEntry;
+  if (pendingEntry) {
+    const pendingTime = parseProgressTimestampMs(pendingEntry.updatedAt);
+    const localTime = parseProgressTimestampMs(localEntry?.updatedAt);
+    if (!candidate || pendingTime >= localTime) {
+      candidate = pendingEntry;
+    }
+  }
+
+  if (!candidate) return book.progress || null;
+  if (!book.progress) {
+    return {
+      location: candidate.location,
+      percentage: candidate.percentage,
+      updatedAt: candidate.updatedAt,
+    };
+  }
+
+  const remoteTime = parseProgressTimestampMs(book.progress.updatedAt);
+  const candidateTime = parseProgressTimestampMs(candidate.updatedAt);
+  if (candidateTime >= remoteTime) {
+    return {
+      location: candidate.location,
+      percentage: candidate.percentage,
+      updatedAt: candidate.updatedAt,
+    };
+  }
+  return book.progress;
+}
+
 export function applyPendingOfflineProgressToBooks(books: Book[]): Book[] {
   const pending = readPendingProgressMap();
-  const keys = Object.keys(pending);
-  if (keys.length === 0) return books;
+  const local = readLocalProgressMap();
+  if (Object.keys(pending).length === 0 && Object.keys(local).length === 0) return books;
 
   return books.map((book) => {
-    const local = pending[book.id];
-    if (!local) return book;
-    const remoteTime = book.progress?.updatedAt ? Date.parse(book.progress.updatedAt) : 0;
-    const localTime = Date.parse(local.updatedAt) || 0;
-    if (!book.progress || localTime >= remoteTime) {
-      return {
-        ...book,
-        progress: {
-          location: local.location,
-          percentage: local.percentage,
-          updatedAt: local.updatedAt,
-        },
-      };
-    }
-    return book;
+    const resolved = resolveEffectiveBookProgress(book);
+    if (resolved === (book.progress || null)) return book;
+    return {
+      ...book,
+      progress: resolved,
+    };
   });
 }

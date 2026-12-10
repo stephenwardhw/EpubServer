@@ -25,6 +25,8 @@ import { downloadBookFile, fetchBookBinary, lookupDictionaryWord, saveReadingPro
 import {
   loadCachedEpubLocations,
   recordLastOpenedEpubId,
+  recordLocalReadingProgress,
+  resolveEffectiveBookProgress,
   saveCachedEpubLocations,
 } from '../offlineCache';
 import {
@@ -627,6 +629,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const flipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const manualLayoutRef = useRef(false);
   const latestProgressRef = useRef<{ cfi: string; pct: number } | null>(null);
+  const initialDisplayDoneRef = useRef(false);
+  const userHasNavigatedRef = useRef(false);
+  const appliedTypographyKeyRef = useRef<string | null>(null);
+  const lastStageMetricRef = useRef<{ width: number; height: number; spread: string } | null>(null);
   const isSignedInRef = useRef(isSignedIn);
   isSignedInRef.current = isSignedIn;
 
@@ -729,8 +735,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
 
   const persistEpubProgress = useCallback(
     (cfi: string, pct: number) => {
+      if (!cfi) return;
       latestProgressRef.current = { cfi, pct };
-      if (!isSignedInRef.current || !cfi) return;
+      recordLocalReadingProgress(book.id, cfi, pct);
+      if (!isSignedInRef.current) return;
       saveReadingProgress(book.id, cfi, pct)
         .then(() => onProgressUpdated?.())
         .catch(() => {});
@@ -738,15 +746,61 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     [book.id, onProgressUpdated]
   );
 
-  const handleClose = useCallback(() => {
-    const latest = latestProgressRef.current;
-    if (isSignedInRef.current && latest?.cfi) {
-      saveReadingProgress(book.id, latest.cfi, latest.pct)
-        .then(() => onProgressUpdated?.())
-        .catch(() => {});
+  const flushVisibleLocation = useCallback(() => {
+    if (!initialDisplayDoneRef.current) return;
+    let cfi = latestProgressRef.current?.cfi || '';
+    let pct = latestProgressRef.current?.pct ?? 0;
+
+    try {
+      const rendition = renditionRef.current;
+      const mountedBook = epubBookRef.current;
+      const rawLoc = rendition?.currentLocation?.() as unknown as RenditionLocationLike | Promise<RenditionLocationLike> | null;
+      if (rawLoc && typeof (rawLoc as Promise<unknown>).then !== 'function') {
+        const syncLoc = rawLoc as RenditionLocationLike;
+        const liveCfi = syncLoc?.start?.cfi || '';
+        if (liveCfi && mountedBook) {
+          cfi = liveCfi;
+          pct = computeEpubPercentage(
+            mountedBook,
+            liveCfi,
+            syncLoc?.start?.href || '',
+            syncLoc?.start?.percentage
+          );
+        }
+      }
+    } catch {
+      // Fall back to latestProgressRef
     }
+
+    if (cfi) {
+      persistEpubProgress(cfi, pct);
+    }
+  }, [persistEpubProgress]);
+
+  const flushVisibleLocationRef = useRef(flushVisibleLocation);
+  flushVisibleLocationRef.current = flushVisibleLocation;
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushVisibleLocationRef.current();
+      }
+    };
+    const onPageHide = () => {
+      flushVisibleLocationRef.current();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, []);
+
+  const handleClose = useCallback(() => {
+    flushVisibleLocationRef.current();
     onClose();
-  }, [book.id, onClose, onProgressUpdated]);
+  }, [onClose]);
 
   const triggerFlip = useCallback((dir: 'next' | 'prev') => {
     if (flipTimerRef.current) {
@@ -763,6 +817,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     (dir: 'next' | 'prev') => {
       const rendition = renditionRef.current;
       if (!rendition) return;
+      userHasNavigatedRef.current = true;
       dismissSelectionMenu();
       triggerFlip(dir);
       if (dir === 'next') {
@@ -885,10 +940,21 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     let locationsTimer: number | null = null;
     const cleanupContentListeners: Array<() => void> = [];
 
+    const initialEffective = resolveEffectiveBookProgress(book);
+    const targetInitialLocation = initialEffective?.location || undefined;
+    initialDisplayDoneRef.current = false;
+    userHasNavigatedRef.current = false;
+    appliedTypographyKeyRef.current = null;
+    lastStageMetricRef.current = null;
+    latestProgressRef.current = targetInitialLocation
+      ? { cfi: targetInitialLocation, pct: initialEffective?.percentage || 0 }
+      : null;
+
     async function loadEpub() {
       setLoading(true);
       setDownloadProgress(null);
       setError('');
+      setProgressPct(initialEffective?.percentage || 0);
       recordLastOpenedEpubId(book.id);
       try {
         const buffer = await fetchBookBinary(book.id, {
@@ -938,6 +1004,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           ...commonRules,
           body: { background: '#18181B', color: '#E4E4E7', padding: bodyPadding },
         });
+
+        // Apply saved theme & font overrides BEFORE displaying the initial location so pagination matches user typography from frame 1
+        const preSettings = typographyRef.current;
+        rendition.themes.select(preSettings.theme);
+        rendition.themes.fontSize(`${preSettings.fontSize}px`);
+        const preFontCss = getFontCssFamily(preSettings.fontFamily);
+        if (preFontCss) {
+          rendition.themes.override('font-family', preFontCss, true);
+        }
 
         // Apply latest typography & attach press/selection listeners inside every chapter iframe
         rendition.hooks.content.register((contents: { document: Document; window: Window }) => {
@@ -1322,7 +1397,6 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           const cfi = location?.start?.cfi || '';
           const href = location?.start?.href || '';
           const pct = computeEpubPercentage(mountedBook, cfi, href, location?.start?.percentage);
-          setProgressPct(pct);
           setChapterLocation(extractChapterLocation(location));
 
           const matched = findChapterForHref(nav.toc || [], href);
@@ -1331,8 +1405,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             setCurrentChapterHref(matched.href);
           }
 
-          if (cfi) {
-            persistEpubProgress(cfi, pct);
+          if (initialDisplayDoneRef.current || userHasNavigatedRef.current) {
+            setProgressPct(pct);
+            if (cfi) {
+              persistEpubProgress(cfi, pct);
+            }
           }
         });
 
@@ -1403,10 +1480,70 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           }
         });
 
-        await rendition.display(book.progress?.location || undefined);
+        await rendition.display(targetInitialLocation);
+        if (!active) return;
+
+        // Wait briefly for web fonts inside the iframe to finish loading, then re-anchor if column pagination shifted
+        const fontReadyPromises: Array<Promise<unknown>> = [];
+        getRenditionContents(rendition).forEach((contents) => {
+          if (contents?.document?.fonts?.ready) {
+            fontReadyPromises.push(contents.document.fonts.ready.catch(() => {}));
+          }
+        });
+        if (fontReadyPromises.length > 0) {
+          await Promise.race([
+            Promise.all(fontReadyPromises),
+            new Promise((resolve) => setTimeout(resolve, 450)),
+          ]);
+          if (!active) return;
+          getRenditionContents(rendition).forEach((contents) => {
+            if (contents?.document) {
+              applyTypographyToDocument(contents.document, typographyRef.current);
+            }
+          });
+          if (targetInitialLocation && !userHasNavigatedRef.current) {
+            const postFontLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
+            if (!postFontLoc?.start?.cfi || postFontLoc.start.cfi !== targetInitialLocation) {
+              await rendition.display(targetInitialLocation);
+              if (!active) return;
+            }
+          }
+        }
+
         const currentSettings = typographyRef.current;
-        rendition.themes.select(currentSettings.theme);
-        rendition.themes.fontSize(`${currentSettings.fontSize}px`);
+        appliedTypographyKeyRef.current = `${currentSettings.fontFamily}|${currentSettings.fontSize}|${currentSettings.lineHeight}|${currentSettings.paragraphSpacing}`;
+        const viewerContainer = viewerRef.current;
+        if (viewerContainer) {
+          const rect = viewerContainer.getBoundingClientRect();
+          lastStageMetricRef.current = {
+            width: Math.floor(rect.width),
+            height: Math.floor(rect.height),
+            spread: initialSpread,
+          };
+        }
+
+        initialDisplayDoneRef.current = true;
+        const settledLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
+        const settledChLoc = extractChapterLocation(settledLoc);
+        if (settledChLoc) setChapterLocation(settledChLoc);
+        const settledHref = settledLoc?.start?.href || '';
+        const settledMatched = findChapterForHref(nav.toc || [], settledHref);
+        if (settledMatched) {
+          setCurrentChapter(settledMatched.label);
+          setCurrentChapterHref(settledMatched.href);
+        }
+        const settledCfi = settledLoc?.start?.cfi || targetInitialLocation || '';
+        if (settledCfi && mountedBook) {
+          const settledPct = computeEpubPercentage(
+            mountedBook,
+            settledCfi,
+            settledHref,
+            settledLoc?.start?.percentage
+          );
+          setProgressPct(settledPct);
+          latestProgressRef.current = { cfi: settledCfi, pct: settledPct };
+        }
+
         if (active) {
           setDownloadProgress(null);
           setLoading(false);
@@ -1472,6 +1609,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     loadEpub();
 
     return () => {
+      flushVisibleLocationRef.current();
       active = false;
       if (locationsTimer !== null) {
         window.clearTimeout(locationsTimer);
@@ -1480,6 +1618,8 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       if (mountedBook) {
         mountedBook.destroy();
       }
+      renditionRef.current = null;
+      epubBookRef.current = null;
     };
   }, [book.id]);
 
@@ -1490,15 +1630,31 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     if (!rendition || !container || loading) return;
     const renditionAny = rendition as unknown as {
       spread?: (mode: string) => void;
-      resize?: (width?: number, height?: number) => void;
+      resize?: (width?: number, height?: number, epubcfi?: string) => void;
     };
-    renditionAny.spread?.(twoPageView ? 'always' : 'none');
+    const nextSpread = twoPageView ? 'always' : 'none';
+    const spreadChanged = Boolean(lastStageMetricRef.current && lastStageMetricRef.current.spread !== nextSpread);
+    if (spreadChanged) {
+      renditionAny.spread?.(nextSpread);
+    }
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const syncSize = () => {
       const rect = container.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        renditionAny.resize?.(Math.floor(rect.width), Math.floor(rect.height));
+      const w = Math.floor(rect.width);
+      const h = Math.floor(rect.height);
+      if (w <= 0 || h <= 0) return;
+      const prev = lastStageMetricRef.current;
+      if (prev && prev.width === w && prev.height === h && prev.spread === nextSpread) {
+        return;
+      }
+      const sameDimensions = Boolean(prev && prev.width === w && prev.height === h);
+      lastStageMetricRef.current = { width: w, height: h, spread: nextSpread };
+      const anchorCfi = latestProgressRef.current?.cfi;
+      if (sameDimensions && spreadChanged && anchorCfi) {
+        void rendition.display(anchorCfi);
+      } else {
+        renditionAny.resize?.(w, h, anchorCfi);
       }
     };
 
@@ -1557,14 +1713,29 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       // Ignore transient content update errors
     }
 
-    const container = viewerRef.current;
-    if (!loading && container) {
-      const renditionResize = (rendition as unknown as { resize?: (width?: number, height?: number) => void })
-        .resize;
+    const nextKey = `${fontFamily}|${fontSize}|${lineHeight}|${paragraphSpacing}`;
+    const prevKey = appliedTypographyKeyRef.current;
+    if (loading || prevKey === null) {
+      appliedTypographyKeyRef.current = nextKey;
+      return;
+    }
+
+    if (prevKey !== nextKey) {
+      appliedTypographyKeyRef.current = nextKey;
+      const anchorCfi = latestProgressRef.current?.cfi;
       const timer = setTimeout(() => {
-        const rect = container.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          renditionResize?.call(rendition, Math.floor(rect.width), Math.floor(rect.height));
+        if (anchorCfi) {
+          void rendition.display(anchorCfi);
+        } else {
+          const container = viewerRef.current;
+          const renditionResize = (rendition as unknown as { resize?: (width?: number, height?: number) => void })
+            .resize;
+          if (container) {
+            const rect = container.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              renditionResize?.call(rendition, Math.floor(rect.width), Math.floor(rect.height));
+            }
+          }
         }
       }, 40);
       return () => clearTimeout(timer);
@@ -2376,6 +2547,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                         type="button"
                         aria-current={isActiveChapter ? 'location' : undefined}
                         onClick={() => {
+                          userHasNavigatedRef.current = true;
                           renditionRef.current?.display(item.href);
                           setShowToc(false);
                         }}

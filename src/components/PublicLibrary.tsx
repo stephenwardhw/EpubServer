@@ -24,6 +24,7 @@ import {
   prefetchEpubBook,
 } from '../api';
 import { useOfflineBookIds, useOnlineStatus } from '../hooks/usePWAInstall';
+import { applyPendingOfflineProgressToBooks, OFFLINE_PROGRESS_EVENT, resolveEffectiveBookProgress } from '../offlineCache';
 import { isAudiobookFormat, type Book, type FacetItem, type ServerMeta, type User } from '../types';
 import { BookCover } from './BookCover';
 
@@ -189,6 +190,17 @@ export function PublicLibrary({
       clearTimeout(timer);
     };
   }, [query, selectedGenre, selectedAuthor, selectedSeries, selectedFormat, user?.id, refreshSignal, localRefresh]);
+
+  useEffect(() => {
+    const syncLocalProgress = () => {
+      setBooks((prev) => applyPendingOfflineProgressToBooks(prev));
+      setSelectedBook((prev) =>
+        prev ? { ...prev, progress: resolveEffectiveBookProgress(prev) } : prev
+      );
+    };
+    window.addEventListener(OFFLINE_PROGRESS_EVENT, syncLocalProgress);
+    return () => window.removeEventListener(OFFLINE_PROGRESS_EVENT, syncLocalProgress);
+  }, []);
 
   const featuredBook = books[0] || null;
   const requiresReaderAuthForDownload = Boolean(meta && !meta.inLocalVpn && !user);
