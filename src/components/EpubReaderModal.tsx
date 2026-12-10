@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Columns2,
   Copy,
   Download,
@@ -36,6 +37,7 @@ import {
   useReaderDisplaySettings,
   useScreenWakeLock,
 } from '../hooks/useReaderDisplaySettings';
+import { countWordsInText, formatRemainingDuration, useReadingMetrics } from '../hooks/useReadingMetrics';
 import type { Book, DictionaryLookupResult } from '../types';
 
 interface EpubReaderModalProps {
@@ -609,15 +611,50 @@ function computeEpubPercentage(
   return 0;
 }
 
+function computeRemainingBookWords(
+  mountedBook: EpubJsBook,
+  cfi: string,
+  pct: number,
+  sectionWords: number
+): number {
+  const totalLocations = mountedBook.locations.length();
+  if (totalLocations > 0) {
+    const totalWordsApprox = (totalLocations * 1024) / 5.5;
+    if (cfi) {
+      const locIdx = (
+        mountedBook.locations as unknown as { locationFromCfi?: (targetCfi: string) => number }
+      ).locationFromCfi?.(cfi);
+      if (typeof locIdx === 'number' && Number.isFinite(locIdx) && locIdx >= 0) {
+        const remainingLocations = Math.max(0, totalLocations - locIdx);
+        return Math.round((remainingLocations * 1024) / 5.5);
+      }
+      const rawPct = mountedBook.locations.percentageFromCfi(cfi);
+      if (Number.isFinite(rawPct)) {
+        return Math.round(Math.max(0, 1 - rawPct) * totalWordsApprox);
+      }
+    }
+    return Math.round(Math.max(0, 1 - pct / 100) * totalWordsApprox);
+  }
+
+  const spineObj = mountedBook.spine as unknown as {
+    spineItems?: Array<{ href?: string }>;
+  };
+  const spineCount = spineObj?.spineItems?.length || 0;
+  if (sectionWords > 0 && spineCount > 0) {
+    return Math.round(Math.max(0, 1 - pct / 100) * sectionWords * spineCount);
+  }
+  return 0;
+}
+
 function getRenditionContents(
   rendition: Rendition | null
-): Array<{ window?: Window; document?: Document }> {
+): Array<{ window?: Window; document?: Document; sectionIndex?: number }> {
   if (!rendition) return [];
   const raw = (rendition as unknown as { getContents?: () => unknown }).getContents?.();
   if (Array.isArray(raw)) {
-    return raw as Array<{ window?: Window; document?: Document }>;
+    return raw as Array<{ window?: Window; document?: Document; sectionIndex?: number }>;
   }
-  return raw ? [raw as { window?: Window; document?: Document }] : [];
+  return raw ? [raw as { window?: Window; document?: Document; sectionIndex?: number }] : [];
 }
 
 export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressUpdated }: EpubReaderModalProps) {
@@ -666,8 +703,30 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const [currentChapter, setCurrentChapter] = useState<string>('');
   const [currentChapterHref, setCurrentChapterHref] = useState<string>('');
   const [chapterLocation, setChapterLocation] = useState<ChapterLocationState | null>(null);
+  const [remainingChapterWords, setRemainingChapterWords] = useState<number>(0);
+  const [remainingBookWords, setRemainingBookWords] = useState<number>(0);
   const activeTocButtonRef = useRef<HTMLButtonElement | null>(null);
+  const sectionWordsMapRef = useRef<Map<number, number>>(new Map());
+  const readingSnapshotRef = useRef<{
+    sectionIndex: number;
+    page: number;
+    endPage: number;
+    total: number;
+    sectionWords: number;
+  } | null>(null);
+  const pendingJumpResetRef = useRef<boolean>(false);
   const [flipAnim, setFlipAnim] = useState<{ dir: 'next' | 'prev'; id: number } | null>(null);
+
+  const {
+    summary: readingMetrics,
+    recordReadingSpan,
+    resetActiveClock,
+    resetReadingMetrics,
+  } = useReadingMetrics(book.id, loading || Boolean(error) || showSettings || showToc);
+  const recordReadingSpanRef = useRef(recordReadingSpan);
+  recordReadingSpanRef.current = recordReadingSpan;
+  const resetActiveClockRef = useRef(resetActiveClock);
+  resetActiveClockRef.current = resetActiveClock;
 
   useEffect(() => {
     if (showToc && activeTocButtonRef.current) {
@@ -946,6 +1005,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     userHasNavigatedRef.current = false;
     appliedTypographyKeyRef.current = null;
     lastStageMetricRef.current = null;
+    sectionWordsMapRef.current.clear();
+    readingSnapshotRef.current = null;
+    pendingJumpResetRef.current = false;
     latestProgressRef.current = targetInitialLocation
       ? { cfi: targetInitialLocation, pct: initialEffective?.percentage || 0 }
       : null;
@@ -954,6 +1016,8 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       setLoading(true);
       setDownloadProgress(null);
       setError('');
+      setRemainingChapterWords(0);
+      setRemainingBookWords(0);
       setProgressPct(initialEffective?.percentage || 0);
       recordLastOpenedEpubId(book.id);
       try {
@@ -1015,11 +1079,16 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         }
 
         // Apply latest typography & attach press/selection listeners inside every chapter iframe
-        rendition.hooks.content.register((contents: { document: Document; window: Window }) => {
-          if (!active) return;
-          const doc = contents.document;
-          const win = contents.window;
-          applyTypographyToDocument(doc, typographyRef.current);
+        rendition.hooks.content.register(
+          (contents: { document: Document; window: Window; sectionIndex?: number }) => {
+            if (!active) return;
+            const doc = contents.document;
+            const win = contents.window;
+            applyTypographyToDocument(doc, typographyRef.current);
+            if (typeof contents.sectionIndex === 'number' && !sectionWordsMapRef.current.has(contents.sectionIndex)) {
+              const text = doc.body?.innerText || doc.body?.textContent || '';
+              sectionWordsMapRef.current.set(contents.sectionIndex, countWordsInText(text));
+            }
 
           let selTimer: ReturnType<typeof setTimeout> | null = null;
           let touchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1395,9 +1464,22 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         rendition.on('relocated', (location: RenditionLocationLike) => {
           if (!mountedBook) return;
           const cfi = location?.start?.cfi || '';
+          const endCfi = location?.end?.cfi || cfi;
           const href = location?.start?.href || '';
+          const sectionIndex = typeof location?.start?.index === 'number' ? location.start.index : -1;
           const pct = computeEpubPercentage(mountedBook, cfi, href, location?.start?.percentage);
-          setChapterLocation(extractChapterLocation(location));
+          const chLoc = extractChapterLocation(location);
+          setChapterLocation(chLoc);
+
+          let sectionWords = sectionIndex >= 0 ? (sectionWordsMapRef.current.get(sectionIndex) ?? 0) : 0;
+          if (sectionWords === 0 && sectionIndex >= 0) {
+            const matching = getRenditionContents(rendition).find((c) => c.sectionIndex === sectionIndex);
+            if (matching?.document) {
+              const text = matching.document.body?.innerText || matching.document.body?.textContent || '';
+              sectionWords = countWordsInText(text);
+              sectionWordsMapRef.current.set(sectionIndex, sectionWords);
+            }
+          }
 
           const matched = findChapterForHref(nav.toc || [], href);
           if (matched) {
@@ -1410,22 +1492,96 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             if (cfi) {
               persistEpubProgress(cfi, pct);
             }
+
+            const nextChWords =
+              chLoc && chLoc.pagesLeft > 0 && sectionWords > 0
+                ? Math.round(sectionWords * (chLoc.pagesLeft / Math.max(1, chLoc.total)))
+                : 0;
+            setRemainingChapterWords(nextChWords);
+
+            const spineLen =
+              (mountedBook.spine as unknown as { spineItems?: unknown[] })?.spineItems?.length ?? 0;
+            const atBookEnd =
+              pct >= 100 ||
+              (chLoc !== null && chLoc.pagesLeft === 0 && spineLen > 0 && sectionIndex >= spineLen - 1);
+            let nextBookWords = atBookEnd
+              ? 0
+              : computeRemainingBookWords(mountedBook, endCfi || cfi, pct, sectionWords);
+            if (!atBookEnd && nextChWords > 0 && nextBookWords < nextChWords) {
+              nextBookWords = nextChWords;
+            }
+            setRemainingBookWords(nextBookWords);
+
+            const prev = readingSnapshotRef.current;
+            if (pendingJumpResetRef.current) {
+              pendingJumpResetRef.current = false;
+              resetActiveClockRef.current();
+            } else if (prev && chLoc) {
+              if (sectionIndex >= 0 && prev.sectionIndex === sectionIndex) {
+                const pageStep = chLoc.endPage - prev.endPage;
+                if (chLoc.total === prev.total && pageStep > 0 && pageStep <= 4) {
+                  if (sectionWords > 0) {
+                    const wordsRead = Math.round((sectionWords / Math.max(1, chLoc.total)) * pageStep);
+                    recordReadingSpanRef.current(wordsRead);
+                  } else {
+                    resetActiveClockRef.current();
+                  }
+                } else if (pageStep !== 0 || chLoc.total !== prev.total) {
+                  resetActiveClockRef.current();
+                }
+              } else if (sectionIndex >= 0 && prev.sectionIndex >= 0 && sectionIndex === prev.sectionIndex + 1 && chLoc.page <= 2) {
+                if (prev.sectionWords > 0 && prev.total > 0) {
+                  const finishedPages = Math.max(1, Math.min(3, prev.total - prev.page + 1));
+                  const wordsRead = Math.round((prev.sectionWords / Math.max(1, prev.total)) * finishedPages);
+                  recordReadingSpanRef.current(wordsRead);
+                } else {
+                  resetActiveClockRef.current();
+                }
+              } else {
+                resetActiveClockRef.current();
+              }
+            }
+
+            if (chLoc) {
+              readingSnapshotRef.current = {
+                sectionIndex,
+                page: chLoc.page,
+                endPage: chLoc.endPage,
+                total: chLoc.total,
+                sectionWords,
+              };
+            }
           }
         });
 
-        rendition.on('rendered', () => {
-          if (!active) return;
-          getRenditionContents(rendition).forEach((contents) => {
-            if (contents?.document) {
-              applyTypographyToDocument(contents.document, typographyRef.current);
+        rendition.on(
+          'rendered',
+          (
+            section?: { index?: number },
+            view?: { contents?: { document?: Document } }
+          ) => {
+            if (!active) return;
+            getRenditionContents(rendition).forEach((contents) => {
+              if (contents?.document) {
+                applyTypographyToDocument(contents.document, typographyRef.current);
+              }
+            });
+            if (
+              typeof section?.index === 'number' &&
+              view?.contents?.document &&
+              !sectionWordsMapRef.current.has(section.index)
+            ) {
+              const doc = view.contents.document;
+              const text = doc.body?.innerText || doc.body?.textContent || '';
+              sectionWordsMapRef.current.set(section.index, countWordsInText(text));
             }
-          });
-          const currentLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
-          const chLoc = extractChapterLocation(currentLoc);
-          if (chLoc) {
-            setChapterLocation(chLoc);
+            const currentLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
+            const chLoc = extractChapterLocation(currentLoc);
+            if (chLoc) {
+              setChapterLocation(chLoc);
+            }
           }
-        });
+        );
 
         // Short press on left/right side inside the EPUB iframe turns pages without blocking links or long-press word lookup
         rendition.on('click', (event: MouseEvent, contents?: { window?: Window }) => {
@@ -1527,12 +1683,16 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         const settledChLoc = extractChapterLocation(settledLoc);
         if (settledChLoc) setChapterLocation(settledChLoc);
         const settledHref = settledLoc?.start?.href || '';
+        const settledSectionIndex = typeof settledLoc?.start?.index === 'number' ? settledLoc.start.index : -1;
+        const settledSectionWords =
+          settledSectionIndex >= 0 ? (sectionWordsMapRef.current.get(settledSectionIndex) ?? 0) : 0;
         const settledMatched = findChapterForHref(nav.toc || [], settledHref);
         if (settledMatched) {
           setCurrentChapter(settledMatched.label);
           setCurrentChapterHref(settledMatched.href);
         }
         const settledCfi = settledLoc?.start?.cfi || targetInitialLocation || '';
+        const settledEndCfi = settledLoc?.end?.cfi || settledCfi;
         if (settledCfi && mountedBook) {
           const settledPct = computeEpubPercentage(
             mountedBook,
@@ -1542,7 +1702,38 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           );
           setProgressPct(settledPct);
           latestProgressRef.current = { cfi: settledCfi, pct: settledPct };
+
+          const nextChWords =
+            settledChLoc && settledChLoc.pagesLeft > 0 && settledSectionWords > 0
+              ? Math.round(settledSectionWords * (settledChLoc.pagesLeft / Math.max(1, settledChLoc.total)))
+              : 0;
+          setRemainingChapterWords(nextChWords);
+          const spineLen =
+            (mountedBook.spine as unknown as { spineItems?: unknown[] })?.spineItems?.length ?? 0;
+          const atBookEnd =
+            settledPct >= 100 ||
+            (settledChLoc !== null &&
+              settledChLoc.pagesLeft === 0 &&
+              spineLen > 0 &&
+              settledSectionIndex >= spineLen - 1);
+          let nextBookWords = atBookEnd
+            ? 0
+            : computeRemainingBookWords(mountedBook, settledEndCfi, settledPct, settledSectionWords);
+          if (!atBookEnd && nextChWords > 0 && nextBookWords < nextChWords) {
+            nextBookWords = nextChWords;
+          }
+          setRemainingBookWords(nextBookWords);
         }
+        if (settledChLoc) {
+          readingSnapshotRef.current = {
+            sectionIndex: settledSectionIndex,
+            page: settledChLoc.page,
+            endPage: settledChLoc.endPage,
+            total: settledChLoc.total,
+            sectionWords: settledSectionWords,
+          };
+        }
+        resetActiveClockRef.current();
 
         if (active) {
           setDownloadProgress(null);
@@ -1568,7 +1759,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                 if (!active) return;
                 const currentLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
                 const cfi = currentLoc?.start?.cfi || '';
+                const endCfi = currentLoc?.end?.cfi || cfi;
                 const href = currentLoc?.start?.href || '';
+                const sIdx = typeof currentLoc?.start?.index === 'number' ? currentLoc.start.index : -1;
+                const sWords = sIdx >= 0 ? (sectionWordsMapRef.current.get(sIdx) ?? 0) : 0;
                 const chLoc = extractChapterLocation(currentLoc);
                 if (chLoc) setChapterLocation(chLoc);
                 const matched = findChapterForHref(nav.toc || [], href);
@@ -1580,6 +1774,23 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                   const pct = computeEpubPercentage(mountedBook, cfi, href, currentLoc?.start?.percentage);
                   setProgressPct(pct);
                   persistEpubProgress(cfi, pct);
+                  const spineLen =
+                    (mountedBook.spine as unknown as { spineItems?: unknown[] })?.spineItems?.length ?? 0;
+                  const atBookEnd =
+                    pct >= 100 ||
+                    (chLoc !== null && chLoc.pagesLeft === 0 && spineLen > 0 && sIdx >= spineLen - 1);
+                  const nextChWords =
+                    chLoc && chLoc.pagesLeft > 0 && sWords > 0
+                      ? Math.round(sWords * (chLoc.pagesLeft / Math.max(1, chLoc.total)))
+                      : 0;
+                  let nextBookWords = atBookEnd
+                    ? 0
+                    : computeRemainingBookWords(mountedBook, endCfi, pct, sWords);
+                  if (!atBookEnd && nextChWords > 0 && nextBookWords < nextChWords) {
+                    nextBookWords = nextChWords;
+                  }
+                  setRemainingChapterWords(nextChWords);
+                  setRemainingBookWords(nextBookWords);
                 }
               })
               .catch(() => {});
@@ -1969,6 +2180,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       </div>
     );
   };
+
+  const chapterTimeLeftLabel =
+    chapterLocation && chapterLocation.pagesLeft > 0
+      ? formatRemainingDuration(remainingChapterWords, readingMetrics.effectiveWpm)
+      : null;
+  const bookTimeLeftLabel =
+    progressPct < 100
+      ? formatRemainingDuration(remainingBookWords, readingMetrics.effectiveWpm)
+      : null;
 
   // Render full Reader Settings Page modal
   const renderSettingsModal = () => {
@@ -2398,6 +2618,43 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                 ))}
               </div>
             </div>
+
+            {/* Reading Pace & Time Estimates */}
+            <div className="space-y-2.5 rounded-xl border border-current/15 p-4 bg-black/[0.02] dark:bg-white/[0.03]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Clock className={`w-3.5 h-3.5 shrink-0 ${theme === 'night' ? 'text-[#FDBA74]' : 'text-[#9A3412]'}`} />
+                  <span className="text-xs font-mono uppercase tracking-wider opacity-80">Reading Pace</span>
+                </div>
+                {readingMetrics.isCalibrated && (
+                  <button
+                    type="button"
+                    onClick={() => resetReadingMetrics('all')}
+                    className="px-2 py-1 text-[11px] font-medium rounded-md border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    Reset Metrics
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-base font-semibold tabular-nums">
+                  {readingMetrics.effectiveWpm} words/min
+                </span>
+                <span className="text-xs opacity-70 tabular-nums">
+                  {readingMetrics.isCalibrated
+                    ? readingMetrics.bookSamples > 0
+                      ? `${readingMetrics.bookWordsRead.toLocaleString()} words · ${readingMetrics.bookActiveMinutes} min in this book`
+                      : `Calibrated across ${readingMetrics.globalSamples} reading ${readingMetrics.globalSamples === 1 ? 'turn' : 'turns'}`
+                    : 'Baseline pace · calibrates automatically as you read'}
+                </span>
+              </div>
+              {(chapterTimeLeftLabel || bookTimeLeftLabel) && (
+                <div className="pt-2 border-t border-current/10 flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-80 tabular-nums">
+                  {chapterTimeLeftLabel && <span>Chapter remaining: {chapterTimeLeftLabel}</span>}
+                  {bookTimeLeftLabel && <span>Book remaining: {bookTimeLeftLabel}</span>}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Settings Footer */}
@@ -2548,6 +2805,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                         aria-current={isActiveChapter ? 'location' : undefined}
                         onClick={() => {
                           userHasNavigatedRef.current = true;
+                          pendingJumpResetRef.current = true;
                           renditionRef.current?.display(item.href);
                           setShowToc(false);
                         }}
@@ -2826,6 +3084,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                   ? `${chapterLocation.page}–${chapterLocation.endPage}`
                   : chapterLocation.page}
                 /{chapterLocation.total} · {chapterLocation.pagesLeft} left
+                {chapterTimeLeftLabel ? ` · ${chapterTimeLeftLabel}` : ''}
               </span>
               <span className="hidden sm:inline truncate">
                 {chapterLocation.endPage > chapterLocation.page
@@ -2835,6 +3094,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                 {chapterLocation.pagesLeft === 1
                   ? '1 page left'
                   : `${chapterLocation.pagesLeft} pages left`}
+                {chapterTimeLeftLabel ? ` · ${chapterTimeLeftLabel} left in chapter` : ''}
               </span>
             </div>
           )}
@@ -2848,7 +3108,13 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             </div>
             <span className="font-mono tabular-nums opacity-75 whitespace-nowrap text-[11px]">
               {progressPct}%
-              <span className="hidden sm:inline">{isSignedIn ? ' · Saved' : ' · Sign in to save'}</span>
+              {bookTimeLeftLabel && (
+                <>
+                  <span className="sm:hidden"> · {bookTimeLeftLabel}</span>
+                  <span className="hidden sm:inline"> · {bookTimeLeftLabel} left in book</span>
+                </>
+              )}
+              <span className="hidden md:inline">{isSignedIn ? ' · Saved' : ' · Sign in to save'}</span>
             </span>
           </div>
         </div>

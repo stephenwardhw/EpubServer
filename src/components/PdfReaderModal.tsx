@@ -4,6 +4,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Columns2,
   Download,
   Minus,
@@ -25,6 +26,7 @@ import {
   useReaderDisplaySettings,
   useScreenWakeLock,
 } from '../hooks/useReaderDisplaySettings';
+import { countWordsInText, formatRemainingDuration, useReadingMetrics } from '../hooks/useReadingMetrics';
 import type { Book } from '../types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -65,6 +67,9 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showSettings, setShowSettings] = useState(false);
+  const [avgWordsPerPage, setAvgWordsPerPage] = useState<number>(260);
+  const pageWordsRef = useRef<Map<number, number>>(new Map());
+  const prevPageSpanRef = useRef<{ startPage: number; endPage: number } | null>(null);
   const [flipAnim, setFlipAnim] = useState<{
     dir: 'next' | 'prev';
     id: number;
@@ -82,10 +87,27 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   } = useReaderDisplaySettings();
   const wakeLockStatus = useScreenWakeLock(keepScreenOn);
 
+  const {
+    summary: readingMetrics,
+    recordReadingSpan,
+    resetActiveClock,
+    resetReadingMetrics,
+  } = useReadingMetrics(book.id, loading || Boolean(error) || showSettings);
+  const recordReadingSpanRef = useRef(recordReadingSpan);
+  recordReadingSpanRef.current = recordReadingSpan;
+  const resetActiveClockRef = useRef(resetActiveClock);
+  resetActiveClockRef.current = resetActiveClock;
+
   const leftPageNum = twoPageView ? (pageNum % 2 === 1 ? pageNum : Math.max(1, pageNum - 1)) : pageNum;
   const rightPageNum = twoPageView && leftPageNum + 1 <= totalPages ? leftPageNum + 1 : null;
   const visibleEndPage = rightPageNum ?? leftPageNum;
   const progressPct = totalPages > 0 ? Math.min(100, Math.round((visibleEndPage / totalPages) * 100)) : 0;
+  const remainingBookWords =
+    totalPages > 0 && visibleEndPage < totalPages ? Math.max(0, totalPages - visibleEndPage) * avgWordsPerPage : 0;
+  const bookTimeLeftLabel =
+    totalPages > 0 && visibleEndPage < totalPages
+      ? formatRemainingDuration(remainingBookWords, readingMetrics.effectiveWpm)
+      : null;
 
   useEffect(() => {
     const onResize = () => {
@@ -172,6 +194,9 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
     async function loadPdf() {
       setLoading(true);
       setError('');
+      pageWordsRef.current.clear();
+      prevPageSpanRef.current = null;
+      setAvgWordsPerPage(260);
       try {
         const buffer = await fetchBookBinary(book.id);
         loadingTask = pdfjsLib.getDocument({ data: buffer });
@@ -234,6 +259,24 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+
+      if (!cancelled && !pageWordsRef.current.has(num)) {
+        try {
+          const textContent = await page.getTextContent();
+          const rawText = textContent.items
+            .map((item) => ('str' in item && typeof item.str === 'string' ? item.str : ''))
+            .join(' ');
+          const counted = countWordsInText(rawText);
+          pageWordsRef.current.set(num, counted >= 15 ? counted : 250);
+          const values = Array.from(pageWordsRef.current.values());
+          if (!cancelled && values.length > 0) {
+            const sum = values.reduce((acc, v) => acc + v, 0);
+            setAvgWordsPerPage(Math.max(80, Math.round(sum / values.length)));
+          }
+        } catch {
+          pageWordsRef.current.set(num, 250);
+        }
+      }
     }
 
     async function renderPages() {
@@ -251,7 +294,25 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           if (cancelled) return;
         }
 
-        const pct = Math.min(100, Math.round(((rightPageNum ?? leftPageNum) / totalPages) * 100));
+        const nextEnd = rightPageNum ?? leftPageNum;
+        const prev = prevPageSpanRef.current;
+        if (!prev) {
+          prevPageSpanRef.current = { startPage: leftPageNum, endPage: nextEnd };
+          resetActiveClockRef.current();
+        } else if (prev.startPage !== leftPageNum || prev.endPage !== nextEnd) {
+          if (leftPageNum > prev.startPage && leftPageNum - prev.startPage <= 2) {
+            let wordsJustRead = 0;
+            for (let p = prev.startPage; p <= prev.endPage; p++) {
+              wordsJustRead += pageWordsRef.current.get(p) ?? 250;
+            }
+            recordReadingSpanRef.current(wordsJustRead);
+          } else {
+            resetActiveClockRef.current();
+          }
+          prevPageSpanRef.current = { startPage: leftPageNum, endPage: nextEnd };
+        }
+
+        const pct = Math.min(100, Math.round((nextEnd / totalPages) * 100));
         recordLocalReadingProgress(book.id, String(leftPageNum), pct);
         if (isSignedInRef.current) {
           saveReadingProgress(book.id, String(leftPageNum), pct)
@@ -692,12 +753,14 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
         <span className="font-mono tabular-nums text-stone-300 whitespace-nowrap truncate">
           <span className="sm:hidden">
             {twoPageView && rightPageNum ? `${leftPageNum}–${rightPageNum}` : leftPageNum} / {totalPages || 1} · {progressPct}%
+            {bookTimeLeftLabel ? ` · ${bookTimeLeftLabel}` : ''}
           </span>
           <span className="hidden sm:inline">
             {twoPageView && rightPageNum
               ? `Pages ${leftPageNum}–${rightPageNum} of ${totalPages || 1}`
               : `Page ${leftPageNum} of ${totalPages || 1}`}{' '}
-            · {progressPct}%{isSignedIn ? ' · Saved' : ' · Sign in to save'}
+            · {progressPct}%{bookTimeLeftLabel ? ` · ${bookTimeLeftLabel} left in book` : ''}
+            <span className="hidden md:inline">{isSignedIn ? ' · Saved' : ' · Sign in to save'}</span>
           </span>
         </span>
 
@@ -909,6 +972,42 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
                     <Columns2 className="w-3.5 h-3.5" />2 Pages
                   </button>
                 </div>
+              </div>
+
+              {/* Reading Pace & Time Estimates */}
+              <div className="space-y-2.5 rounded-xl border border-stone-700 p-4 bg-white/[0.03]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Clock className="w-3.5 h-3.5 shrink-0 text-[#FDBA74]" />
+                    <span className="text-xs font-mono uppercase tracking-wider text-stone-200">Reading Pace</span>
+                  </div>
+                  {readingMetrics.isCalibrated && (
+                    <button
+                      type="button"
+                      onClick={() => resetReadingMetrics('all')}
+                      className="px-2 py-1 text-[11px] font-medium rounded-md border border-stone-600 hover:bg-white/10 cursor-pointer"
+                    >
+                      Reset Metrics
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="text-base font-semibold tabular-nums">
+                    {readingMetrics.effectiveWpm} words/min
+                  </span>
+                  <span className="text-xs text-stone-400 tabular-nums">
+                    {readingMetrics.isCalibrated
+                      ? readingMetrics.bookSamples > 0
+                        ? `${readingMetrics.bookWordsRead.toLocaleString()} words · ${readingMetrics.bookActiveMinutes} min in this book`
+                        : `Calibrated across ${readingMetrics.globalSamples} reading ${readingMetrics.globalSamples === 1 ? 'turn' : 'turns'}`
+                      : 'Baseline pace · calibrates automatically as you read'}
+                  </span>
+                </div>
+                {bookTimeLeftLabel && (
+                  <div className="pt-2 border-t border-stone-700 text-xs text-stone-300 tabular-nums">
+                    Book remaining: {bookTimeLeftLabel}
+                  </div>
+                )}
               </div>
             </div>
 
