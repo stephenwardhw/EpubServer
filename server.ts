@@ -1973,6 +1973,42 @@ async function startServer() {
     });
   }
 
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logInfo('server', `Received ${signal}, stopping watcher and closing server...`);
+    void stopWatcher().catch(() => {});
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    if (typeof httpServer.closeIdleConnections === 'function') {
+      httpServer.closeIdleConnections();
+    }
+    setTimeout(() => {
+      if (typeof httpServer.closeAllConnections === 'function') {
+        httpServer.closeAllConnections();
+      }
+      process.exit(0);
+    }, 800).unref();
+  };
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      logError(
+        'server',
+        `Port ${config.port} is already in use (0.0.0.0:${config.port}). Stop the old process listening on port ${config.port} (e.g. "lsof -i :${config.port}" or "fuser -k ${config.port}/tcp") before starting Bookshelf.`,
+        err
+      );
+    } else {
+      logError('server', `HTTP server failed to bind on 0.0.0.0:${config.port}`, err);
+    }
+    void stopWatcher()
+      .catch(() => {})
+      .finally(() => process.exit(1));
+    setTimeout(() => process.exit(1), 500).unref();
+  });
+
   httpServer.listen(config.port, '0.0.0.0', () => {
     logInfo('server', `Bookshelf v${getBuildVersion()} listening on http://0.0.0.0:${config.port}`);
     logInfo(
@@ -1981,14 +2017,6 @@ async function startServer() {
     );
   });
 
-  const gracefulShutdown = (signal: string) => {
-    logInfo('server', `Received ${signal}, stopping watcher and closing server...`);
-    void stopWatcher().catch(() => {});
-    httpServer.close(() => {
-      process.exit(0);
-    });
-    setTimeout(() => process.exit(0), 1500).unref();
-  };
   process.once('SIGINT', () => gracefulShutdown('SIGINT'));
   process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
 }

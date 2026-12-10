@@ -24,13 +24,13 @@ module.exports = {
   apps: [
     {
       name: 'bookshelf',
-      script: './server.ts',
+      script: './server.mjs',
       cwd: __dirname,
       interpreter: 'node',
-      node_args: '--import tsx',
       version: buildVersion,
       instances: 1,
       exec_mode: 'fork',
+      kill_timeout: 5000,
       autorestart: true,
       watch: false,
       merge_logs: true,

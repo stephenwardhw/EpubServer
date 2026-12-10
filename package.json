@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "NODE_ENV=production tsx server.ts",
+    "start": "NODE_ENV=production node server.mjs",
     "build": "node scripts/bump-version.mjs && vite build",
     "version:bump": "node scripts/bump-version.mjs",
     "preview": "vite preview",

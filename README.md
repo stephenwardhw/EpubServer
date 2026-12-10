@@ -151,7 +151,7 @@ In **Admin Console**:
 The repository includes an `ecosystem.config.cjs` configured for production deployment:
 
 - App name: `bookshelf` (displays `BUILD_VERSION` / `package.json` version in `pm2 list` `version` column)
-- Entry script: `./server.ts` with `node --import tsx`
+- Entry script: `./server.mjs` (loads `./server.ts` via `tsx/esm/api` cleanly without `ts-node` warnings or wrapper child processes)
 - Mode: `fork` with **`instances: 1`** (single instance is required so the background watch-folder worker thread, SQLite connections, and in-memory signed stream tickets stay consistent)
 - Memory guard: `max_memory_restart: '512M'`
 - Environment: Loads `PORT` and `BUILD_VERSION` from `.env` and sets `NODE_ENV=production`
