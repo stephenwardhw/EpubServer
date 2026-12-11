@@ -122,7 +122,10 @@ function moveUploadedTempFile(srcPath: string, destPath: string): void {
   }
 }
 
-function serializeBook(b: BookRow, progress?: { location: string; percentage: number; updatedAt?: string }) {
+function serializeBook(
+  b: BookRow,
+  progress?: { location: string; percentage: number; isRead?: boolean; updatedAt?: string }
+) {
   return {
     id: b.id,
     title: b.title,
@@ -616,16 +619,25 @@ async function startServer() {
         : 'ORDER BY added_at DESC, id DESC';
     const books = await dbAll<BookRow>(`SELECT * FROM books ${where} ${orderBy}`, params);
 
-    const progressMap = new Map<number, { location: string; percentage: number; updatedAt?: string }>();
+    const progressMap = new Map<
+      number,
+      { location: string; percentage: number; isRead: boolean; updatedAt?: string }
+    >();
     if (req.user) {
-      const progRows = await dbAll<{ book_id: number; location: string; percentage: number; updated_at: string }>(
-        'SELECT book_id, location, percentage, updated_at FROM reading_progress WHERE user_id = ?',
-        [req.user.id]
-      );
+      const progRows = await dbAll<{
+        book_id: number;
+        location: string;
+        percentage: number;
+        is_read: number;
+        updated_at: string;
+      }>('SELECT book_id, location, percentage, is_read, updated_at FROM reading_progress WHERE user_id = ?', [
+        req.user.id,
+      ]);
       for (const p of progRows) {
         progressMap.set(p.book_id, {
           location: p.location,
           percentage: Number(p.percentage || 0),
+          isRead: Boolean(p.is_read),
           updatedAt: p.updated_at ? String(p.updated_at) : undefined,
         });
       }
@@ -662,16 +674,17 @@ async function startServer() {
       res.status(404).json({ error: 'Book not found' });
       return;
     }
-    let progress: { location: string; percentage: number; updatedAt?: string } | undefined;
+    let progress: { location: string; percentage: number; isRead: boolean; updatedAt?: string } | undefined;
     if (req.user) {
-      const p = await dbGet<{ location: string; percentage: number; updated_at: string }>(
-        'SELECT location, percentage, updated_at FROM reading_progress WHERE user_id = ? AND book_id = ?',
+      const p = await dbGet<{ location: string; percentage: number; is_read: number; updated_at: string }>(
+        'SELECT location, percentage, is_read, updated_at FROM reading_progress WHERE user_id = ? AND book_id = ?',
         [req.user.id, id]
       );
       if (p) {
         progress = {
           location: p.location,
           percentage: Number(p.percentage || 0),
+          isRead: Boolean(p.is_read),
           updatedAt: p.updated_at ? String(p.updated_at) : undefined,
         };
       }
@@ -922,26 +935,84 @@ async function startServer() {
 
     const location = String(req.body?.location || '').slice(0, 500);
     const percentage = Math.max(0, Math.min(100, Math.round(Number(req.body?.percentage || 0))));
+    const hasExplicitIsRead = typeof req.body?.isRead === 'boolean';
     const updatedAtSql = toSqlDatetime(new Date());
 
-    const existing = await dbGet<{ id: number }>(
-      'SELECT id FROM reading_progress WHERE user_id = ? AND book_id = ?',
+    const existing = await dbGet<{ id: number; is_read: number }>(
+      'SELECT id, is_read FROM reading_progress WHERE user_id = ? AND book_id = ?',
       [req.user!.id, id]
     );
+    const resolvedIsRead = hasExplicitIsRead
+      ? Boolean(req.body.isRead)
+      : existing
+        ? Boolean(existing.is_read)
+        : false;
+    const isReadInt = resolvedIsRead ? 1 : 0;
+
     if (existing) {
-      await dbRun('UPDATE reading_progress SET location = ?, percentage = ?, updated_at = ? WHERE id = ?', [
-        location,
-        percentage,
-        updatedAtSql,
-        existing.id,
-      ]);
+      await dbRun(
+        'UPDATE reading_progress SET location = ?, percentage = ?, is_read = ?, updated_at = ? WHERE id = ?',
+        [location, percentage, isReadInt, updatedAtSql, existing.id]
+      );
     } else {
       await dbRun(
-        'INSERT INTO reading_progress (user_id, book_id, location, percentage, updated_at) VALUES (?, ?, ?, ?, ?)',
-        [req.user!.id, id, location, percentage, updatedAtSql]
+        'INSERT INTO reading_progress (user_id, book_id, location, percentage, is_read, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [req.user!.id, id, location, percentage, isReadInt, updatedAtSql]
       );
     }
-    res.json({ ok: true, location, percentage, updatedAt: updatedAtSql });
+    res.json({ ok: true, location, percentage, isRead: resolvedIsRead, updatedAt: updatedAtSql });
+  });
+
+  app.post('/api/books/:id/read-status', requireAuth, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    if (typeof req.body?.isRead !== 'boolean') {
+      res.status(400).json({ error: 'Provide isRead as a boolean.' });
+      return;
+    }
+    const existingBook = await dbGet<{ id: number }>('SELECT id FROM books WHERE id = ?', [id]);
+    if (!existingBook) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+
+    const isRead = Boolean(req.body.isRead);
+    const isReadInt = isRead ? 1 : 0;
+    const updatedAtSql = toSqlDatetime(new Date());
+
+    const existing = await dbGet<{ id: number; location: string; percentage: number }>(
+      'SELECT id, location, percentage FROM reading_progress WHERE user_id = ? AND book_id = ?',
+      [req.user!.id, id]
+    );
+
+    let finalLocation = existing?.location || '';
+    let finalPercentage = existing ? Number(existing.percentage || 0) : isRead ? 100 : 0;
+    if (!isRead && !finalLocation && finalPercentage === 100) {
+      finalPercentage = 0;
+    }
+
+    if (existing) {
+      await dbRun(
+        'UPDATE reading_progress SET percentage = ?, is_read = ?, updated_at = ? WHERE id = ?',
+        [finalPercentage, isReadInt, updatedAtSql, existing.id]
+      );
+    } else {
+      await dbRun(
+        'INSERT INTO reading_progress (user_id, book_id, location, percentage, is_read, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [req.user!.id, id, finalLocation, finalPercentage, isReadInt, updatedAtSql]
+      );
+    }
+
+    res.json({
+      ok: true,
+      isRead,
+      location: finalLocation,
+      percentage: finalPercentage,
+      updatedAt: updatedAtSql,
+    });
   });
 
   app.delete('/api/books/:id/progress', requireAuth, async (req, res) => {
@@ -1265,16 +1336,25 @@ async function startServer() {
 
   adminRouter.get('/books', async (req, res) => {
     const books = await dbAll<BookRow>('SELECT * FROM books ORDER BY id DESC');
-    const progressMap = new Map<number, { location: string; percentage: number; updatedAt?: string }>();
+    const progressMap = new Map<
+      number,
+      { location: string; percentage: number; isRead: boolean; updatedAt?: string }
+    >();
     if (req.user) {
-      const progRows = await dbAll<{ book_id: number; location: string; percentage: number; updated_at: string }>(
-        'SELECT book_id, location, percentage, updated_at FROM reading_progress WHERE user_id = ?',
-        [req.user.id]
-      );
+      const progRows = await dbAll<{
+        book_id: number;
+        location: string;
+        percentage: number;
+        is_read: number;
+        updated_at: string;
+      }>('SELECT book_id, location, percentage, is_read, updated_at FROM reading_progress WHERE user_id = ?', [
+        req.user.id,
+      ]);
       for (const p of progRows) {
         progressMap.set(p.book_id, {
           location: p.location,
           percentage: Number(p.percentage || 0),
+          isRead: Boolean(p.is_read),
           updatedAt: p.updated_at,
         });
       }

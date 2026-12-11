@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   BookOpen,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -17,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { downloadBookFile, fetchBookBinary, saveReadingProgress } from '../api';
+import { downloadBookFile, fetchBookBinary, saveReadingProgress, setBookReadStatus } from '../api';
 import { recordLocalReadingProgress, resolveEffectiveBookProgress } from '../offlineCache';
 import {
   BRIGHTNESS_PRESETS,
@@ -55,6 +56,12 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const initialResolvedProgress = resolveEffectiveBookProgress(book);
   const initialPage = Math.max(1, Number(initialResolvedProgress?.location || 1) || 1);
   const [pageNum, setPageNum] = useState(initialPage);
+  const [isRead, setIsRead] = useState<boolean>(() => Boolean(initialResolvedProgress?.isRead));
+  const isReadRef = useRef(isRead);
+  isReadRef.current = isRead;
+  const openedWhileReadRef = useRef<boolean>(Boolean(initialResolvedProgress?.isRead));
+  const markedReadManuallyRef = useRef<boolean>(false);
+  const userTurnedPageRef = useRef(false);
   const [totalPages, setTotalPages] = useState(0);
   const [twoPageView, setTwoPageView] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -170,6 +177,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
         flipTimerRef.current = null;
       }, 450);
 
+      userTurnedPageRef.current = true;
       setPageNum(
         dir === 'next'
           ? Math.min(totalPages, currentStart + step)
@@ -313,9 +321,18 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
         }
 
         const pct = Math.min(100, Math.round((nextEnd / totalPages) * 100));
-        recordLocalReadingProgress(book.id, String(leftPageNum), pct);
+        let explicitIsRead: boolean | undefined;
+        if (userTurnedPageRef.current && isReadRef.current && (openedWhileReadRef.current || pct < 98)) {
+          isReadRef.current = false;
+          openedWhileReadRef.current = false;
+          markedReadManuallyRef.current = false;
+          setIsRead(false);
+          explicitIsRead = false;
+        }
+        const progressOpts = typeof explicitIsRead === 'boolean' ? { isRead: explicitIsRead } : undefined;
+        recordLocalReadingProgress(book.id, String(leftPageNum), pct, progressOpts);
         if (isSignedInRef.current) {
-          saveReadingProgress(book.id, String(leftPageNum), pct)
+          saveReadingProgress(book.id, String(leftPageNum), pct, progressOpts)
             .then(() => onProgressUpdated?.())
             .catch(() => {});
         }
@@ -329,6 +346,21 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
       cancelled = true;
     };
   }, [leftPageNum, rightPageNum, twoPageView, userZoom, stageSize, totalPages, book.id, onProgressUpdated]);
+
+  const handleToggleReadStatus = useCallback(() => {
+    const nextRead = !isReadRef.current;
+    isReadRef.current = nextRead;
+    markedReadManuallyRef.current = nextRead;
+    if (!nextRead) {
+      openedWhileReadRef.current = false;
+    }
+    setIsRead(nextRead);
+    void setBookReadStatus(book.id, nextRead, { location: String(leftPageNum), percentage: progressPct })
+      .then(() => {
+        onProgressUpdated?.();
+      })
+      .catch(() => {});
+  }, [book.id, leftPageNum, onProgressUpdated, progressPct]);
 
   const handleClose = useCallback(() => {
     if (totalPages > 0) {
@@ -463,6 +495,25 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={handleToggleReadStatus}
+            aria-pressed={isRead}
+            title={isRead ? 'Marked as read · Click to mark unread' : 'Mark book as read'}
+            className={`px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              isRead
+                ? 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                : progressPct >= 95
+                  ? 'bg-[#9A3412] text-white border-[#9A3412] hover:bg-[#7C2D12]'
+                  : 'border-stone-700 hover:bg-white/10'
+            }`}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span className={isRead || progressPct >= 95 ? '' : 'hidden md:inline'}>
+              {isRead ? 'Read' : 'Mark Read'}
+            </span>
+          </button>
 
           <button
             type="button"

@@ -18,6 +18,7 @@ export interface PendingProgressEntry {
   bookId: number;
   location: string;
   percentage: number;
+  isRead?: boolean;
   updatedAt: string;
   scope?: string;
 }
@@ -648,11 +649,12 @@ function readScopedProgressMap(storageKey: string): Record<number, PendingProgre
     const clean: Record<number, PendingProgressEntry> = {};
     for (const [k, v] of Object.entries(parsed || {})) {
       const id = Number(k);
-      if (Number.isInteger(id) && id > 0 && v && typeof v.location === 'string') {
+      if (Number.isInteger(id) && id > 0 && v && (typeof v.location === 'string' || typeof v.isRead === 'boolean')) {
         clean[id] = {
           bookId: id,
-          location: v.location,
+          location: typeof v.location === 'string' ? v.location : '',
           percentage: Math.max(0, Math.min(100, Number(v.percentage) || 0)),
+          isRead: typeof v.isRead === 'boolean' ? v.isRead : undefined,
           updatedAt: v.updatedAt || new Date().toISOString(),
           scope: typeof v.scope === 'string' ? v.scope : undefined,
         };
@@ -672,14 +674,23 @@ export function readLocalProgressMap(): Record<number, PendingProgressEntry> {
   return readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
 }
 
-export function recordLocalReadingProgress(bookId: number, location: string, percentage: number): void {
-  if (typeof window === 'undefined' || !location) return;
+export function recordLocalReadingProgress(
+  bookId: number,
+  location: string,
+  percentage: number,
+  opts?: { isRead?: boolean }
+): void {
+  if (typeof window === 'undefined') return;
+  if (!location && typeof opts?.isRead !== 'boolean') return;
   try {
     const map = readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
+    const prev = isLocalEntryMatchingScope(map[bookId]) ? map[bookId] : undefined;
+    const resolvedIsRead = typeof opts?.isRead === 'boolean' ? opts.isRead : prev?.isRead;
     map[bookId] = {
       bookId,
-      location,
+      location: location || prev?.location || '',
       percentage: Math.max(0, Math.min(100, Math.round(Number(percentage) || 0))),
+      ...(typeof resolvedIsRead === 'boolean' ? { isRead: resolvedIsRead } : {}),
       updatedAt: new Date().toISOString(),
       scope: activeProgressScope,
     };
@@ -687,6 +698,54 @@ export function recordLocalReadingProgress(bookId: number, location: string, per
     dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+export function recordLocalBookReadStatus(
+  bookId: number,
+  isRead: boolean,
+  fallbackProgress?: { location?: string; percentage?: number } | null
+): { isRead: boolean; location: string; percentage: number; updatedAt: string } {
+  const updatedAt = new Date().toISOString();
+  if (typeof window === 'undefined') {
+    const loc = fallbackProgress?.location || '';
+    let pct = fallbackProgress?.percentage ?? (isRead ? 100 : 0);
+    if (!isRead && !loc && pct === 100) pct = 0;
+    return { isRead, location: loc, percentage: pct, updatedAt };
+  }
+  try {
+    const map = readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
+    const prev = isLocalEntryMatchingScope(map[bookId]) ? map[bookId] : undefined;
+    const loc = prev?.location || fallbackProgress?.location || '';
+    let pct = prev ? prev.percentage : fallbackProgress?.percentage ?? (isRead ? 100 : 0);
+    if (isRead && !loc && pct === 0) {
+      pct = 100;
+    } else if (!isRead && !loc && pct === 100) {
+      pct = 0;
+    }
+    map[bookId] = {
+      bookId,
+      location: loc,
+      percentage: Math.max(0, Math.min(100, Math.round(Number(pct) || 0))),
+      isRead,
+      updatedAt,
+      scope: activeProgressScope,
+    };
+    window.localStorage.setItem(LOCAL_PROGRESS_STORAGE_KEY, JSON.stringify(map));
+    dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
+    return {
+      isRead,
+      location: loc,
+      percentage: map[bookId].percentage,
+      updatedAt,
+    };
+  } catch {
+    return {
+      isRead,
+      location: fallbackProgress?.location || '',
+      percentage: isRead ? 100 : 0,
+      updatedAt,
+    };
   }
 }
 
@@ -704,14 +763,23 @@ export function clearLocalReadingProgress(bookId: number): void {
   }
 }
 
-export function queueOfflineProgress(bookId: number, location: string, percentage: number): void {
-  if (typeof window === 'undefined' || !location) return;
+export function queueOfflineProgress(
+  bookId: number,
+  location: string,
+  percentage: number,
+  opts?: { isRead?: boolean }
+): void {
+  if (typeof window === 'undefined') return;
+  if (!location && typeof opts?.isRead !== 'boolean') return;
   try {
     const map = readPendingProgressMap();
+    const prev = isLocalEntryMatchingScope(map[bookId]) ? map[bookId] : undefined;
+    const resolvedIsRead = typeof opts?.isRead === 'boolean' ? opts.isRead : prev?.isRead;
     map[bookId] = {
       bookId,
-      location,
+      location: location || prev?.location || '',
       percentage: Math.max(0, Math.min(100, Math.round(Number(percentage) || 0))),
+      ...(typeof resolvedIsRead === 'boolean' ? { isRead: resolvedIsRead } : {}),
       updatedAt: new Date().toISOString(),
       scope: activeProgressScope,
     };
@@ -757,7 +825,7 @@ function isLocalEntryMatchingScope(entry: PendingProgressEntry | undefined): boo
 
 export function resolveEffectiveBookProgress(
   book: Book
-): { location: string; percentage: number; updatedAt?: string } | null {
+): { location: string; percentage: number; isRead?: boolean; updatedAt?: string } | null {
   const localMap = readLocalProgressMap();
   const pendingMap = readPendingProgressMap();
   const localEntry = isLocalEntryMatchingScope(localMap[book.id]) ? localMap[book.id] : undefined;
@@ -777,6 +845,7 @@ export function resolveEffectiveBookProgress(
     return {
       location: candidate.location,
       percentage: candidate.percentage,
+      ...(typeof candidate.isRead === 'boolean' ? { isRead: candidate.isRead } : {}),
       updatedAt: candidate.updatedAt,
     };
   }
@@ -784,9 +853,12 @@ export function resolveEffectiveBookProgress(
   const remoteTime = parseProgressTimestampMs(book.progress.updatedAt);
   const candidateTime = parseProgressTimestampMs(candidate.updatedAt);
   if (candidateTime >= remoteTime) {
+    const mergedIsRead =
+      typeof candidate.isRead === 'boolean' ? candidate.isRead : book.progress.isRead;
     return {
-      location: candidate.location,
+      location: candidate.location || book.progress.location,
       percentage: candidate.percentage,
+      ...(typeof mergedIsRead === 'boolean' ? { isRead: mergedIsRead } : {}),
       updatedAt: candidate.updatedAt,
     };
   }

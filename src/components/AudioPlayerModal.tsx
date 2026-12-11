@@ -1,4 +1,5 @@
 import {
+  CheckCircle2,
   Clock,
   Download,
   Headphones,
@@ -17,8 +18,13 @@ import {
   fetchAudioChapters,
   fetchAudioStreamUrl,
   saveReadingProgress,
+  setBookReadStatus,
 } from '../api';
-import { cacheAudioStreamInBackground } from '../offlineCache';
+import {
+  cacheAudioStreamInBackground,
+  recordLocalReadingProgress,
+  resolveEffectiveBookProgress,
+} from '../offlineCache';
 import type { AudioChapter, AudioTrack, Book } from '../types';
 import { BookCover } from './BookCover';
 
@@ -59,9 +65,15 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
   const [chapters, setChapters] = useState<AudioChapter[]>([]);
   const [showChapters, setShowChapters] = useState(false);
 
+  const initialEffectiveProgress = resolveEffectiveBookProgress(book);
+  const [isRead, setIsRead] = useState<boolean>(() => Boolean(initialEffectiveProgress?.isRead));
+  const isReadRef = useRef(isRead);
+  isReadRef.current = isRead;
+  const openedWhileReadRef = useRef<boolean>(Boolean(initialEffectiveProgress?.isRead));
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState<number>(() => {
-    const saved = Number(book.progress?.location || 0);
+    const saved = Number(initialEffectiveProgress?.location || 0);
     return Number.isFinite(saved) && saved > 0 ? saved : 0;
   });
   const [duration, setDuration] = useState<number>(book.durationSeconds || 0);
@@ -90,20 +102,50 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
   }, []);
 
   const persistProgress = useCallback(
-    (timeVal: number, durVal: number, force = false) => {
-      if (!isSignedIn) return;
+    (timeVal: number, durVal: number, force = false, explicitIsRead?: boolean) => {
       const now = Date.now();
       if (!force && now - lastSavedAtRef.current < 9000) return;
       if (!Number.isFinite(timeVal) || timeVal < 0) return;
       lastSavedAtRef.current = now;
       const pct =
         durVal > 0 ? Math.min(100, Math.max(0, Math.round((timeVal / durVal) * 100))) : 0;
-      saveReadingProgress(book.id, String(Math.floor(timeVal)), pct)
+      const opts = typeof explicitIsRead === 'boolean' ? { isRead: explicitIsRead } : undefined;
+      recordLocalReadingProgress(book.id, String(Math.floor(timeVal)), pct, opts);
+      if (!isSignedIn) return;
+      saveReadingProgress(book.id, String(Math.floor(timeVal)), pct, opts)
         .then(() => onProgressUpdated?.())
         .catch(() => {});
     },
     [book.id, isSignedIn, onProgressUpdated]
   );
+
+  const markUnreadIfReopened = useCallback(
+    (timeVal: number, durVal: number) => {
+      const pct = durVal > 0 ? Math.min(100, Math.max(0, Math.round((timeVal / durVal) * 100))) : 0;
+      if (isReadRef.current && (openedWhileReadRef.current || pct < 98)) {
+        isReadRef.current = false;
+        openedWhileReadRef.current = false;
+        setIsRead(false);
+        persistProgress(timeVal, durVal, true, false);
+      }
+    },
+    [persistProgress]
+  );
+
+  const handleToggleReadStatus = useCallback(() => {
+    const nextRead = !isReadRef.current;
+    isReadRef.current = nextRead;
+    if (!nextRead) openedWhileReadRef.current = false;
+    setIsRead(nextRead);
+    const pct =
+      duration > 0 ? Math.min(100, Math.max(0, Math.round((currentTime / duration) * 100))) : 0;
+    void setBookReadStatus(book.id, nextRead, {
+      location: String(Math.floor(currentTime)),
+      percentage: pct,
+    })
+      .then(() => onProgressUpdated?.())
+      .catch(() => {});
+  }, [book.id, currentTime, duration, onProgressUpdated]);
 
   useEffect(() => {
     let active = true;
@@ -289,6 +331,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           const trackMax = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : offsetInTrack + 1;
           audio.currentTime = Math.min(offsetInTrack, trackMax);
           setCurrentTime(clamped);
+          markUnreadIfReopened(clamped, duration);
           persistProgress(clamped, duration, true);
           if (forcePlay && audio.paused) {
             audio.play().catch(() => {});
@@ -298,6 +341,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           pendingSeekOffsetRef.current = offsetInTrack;
           setActiveTrackIndex(targetIdx);
           setCurrentTime(clamped);
+          markUnreadIfReopened(clamped, duration);
           persistProgress(clamped, duration, true);
         }
         return;
@@ -307,12 +351,13 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
       const clamped = Math.max(0, maxDur > 0 ? Math.min(seconds, maxDur) : seconds);
       audio.currentTime = clamped;
       setCurrentTime(clamped);
+      markUnreadIfReopened(clamped, maxDur);
       persistProgress(clamped, maxDur, true);
       if (forcePlay && audio.paused) {
         audio.play().catch(() => {});
       }
     },
-    [isMultiTrack, duration, tracks, activeTrackIndex, findTrackIndexForGlobalTime, persistProgress]
+    [isMultiTrack, duration, tracks, activeTrackIndex, findTrackIndexForGlobalTime, markUnreadIfReopened, persistProgress]
   );
 
   const skipBy = useCallback(
@@ -395,6 +440,24 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           <span className="hidden sm:inline-block text-xs font-mono uppercase tracking-wider text-stone-500 dark:text-stone-400 mr-1">
             {book.format === 'zip' ? `ZIP · ${tracks.length || 1} Tracks` : book.format}
           </span>
+          <button
+            type="button"
+            onClick={handleToggleReadStatus}
+            aria-pressed={isRead}
+            title={isRead ? 'Marked as read · Click to mark unread' : 'Mark audiobook as read'}
+            className={`px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              isRead
+                ? 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                : progressPct >= 95
+                  ? 'bg-[#9A3412] text-white border-[#9A3412] hover:bg-[#7C2D12]'
+                  : 'border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800'
+            }`}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span className={isRead || progressPct >= 95 ? '' : 'hidden md:inline'}>
+              {isRead ? 'Read' : 'Mark Read'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => downloadBookFile(book).catch((err) => setError(err instanceof Error ? err.message : 'Download failed'))}
@@ -695,7 +758,12 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           setCurrentTime(globalTime);
           persistProgress(globalTime, isMultiTrack ? duration : el.duration || duration, false);
         }}
-        onPlay={() => setIsPlaying(true)}
+        onPlay={(e) => {
+          setIsPlaying(true);
+          const trackOffset = activeTrack ? activeTrack.startSeconds : 0;
+          const globalTime = trackOffset + e.currentTarget.currentTime;
+          markUnreadIfReopened(globalTime, isMultiTrack ? duration : e.currentTarget.duration || duration);
+        }}
         onPause={(e) => {
           setIsPlaying(false);
           const trackOffset = activeTrack ? activeTrack.startSeconds : 0;

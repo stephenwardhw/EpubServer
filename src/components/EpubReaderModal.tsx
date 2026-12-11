@@ -2,6 +2,7 @@ import ePub, { type Book as EpubJsBook, type NavItem, type Rendition } from 'epu
 import {
   BookOpen,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -22,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { downloadBookFile, fetchBookBinary, lookupDictionaryWord, saveReadingProgress } from '../api';
+import { downloadBookFile, fetchBookBinary, lookupDictionaryWord, saveReadingProgress, setBookReadStatus } from '../api';
 import {
   loadCachedEpubLocations,
   recordLastOpenedEpubId,
@@ -811,6 +812,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
   const [progressPct, setProgressPct] = useState<number>(book.progress?.percentage || 0);
+  const [isRead, setIsRead] = useState<boolean>(() => Boolean(resolveEffectiveBookProgress(book)?.isRead));
+  const isReadRef = useRef(isRead);
+  isReadRef.current = isRead;
+  const openedWhileReadRef = useRef<boolean>(Boolean(resolveEffectiveBookProgress(book)?.isRead));
+  const markedReadManuallyRef = useRef<boolean>(false);
   const [currentChapter, setCurrentChapter] = useState<string>('');
   const [currentChapterHref, setCurrentChapterHref] = useState<string>('');
   const [chapterLocation, setChapterLocation] = useState<ChapterLocationState | null>(null);
@@ -916,17 +922,35 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   }, [theme, fontFamily, fontSize, lineHeight, paragraphSpacing, justifyText, indentFirstLine, textTone]);
 
   const persistEpubProgress = useCallback(
-    (cfi: string, pct: number) => {
+    (cfi: string, pct: number, explicitIsRead?: boolean) => {
       if (!cfi) return;
       latestProgressRef.current = { cfi, pct };
-      recordLocalReadingProgress(book.id, cfi, pct);
+      const opts = typeof explicitIsRead === 'boolean' ? { isRead: explicitIsRead } : undefined;
+      recordLocalReadingProgress(book.id, cfi, pct, opts);
       if (!isSignedInRef.current) return;
-      saveReadingProgress(book.id, cfi, pct)
+      saveReadingProgress(book.id, cfi, pct, opts)
         .then(() => onProgressUpdated?.())
         .catch(() => {});
     },
     [book.id, onProgressUpdated]
   );
+
+  const handleToggleReadStatus = useCallback(() => {
+    const nextRead = !isReadRef.current;
+    isReadRef.current = nextRead;
+    markedReadManuallyRef.current = nextRead;
+    if (!nextRead) {
+      openedWhileReadRef.current = false;
+    }
+    setIsRead(nextRead);
+    const cfi = latestProgressRef.current?.cfi || '';
+    const pct = latestProgressRef.current?.pct ?? progressPct;
+    void setBookReadStatus(book.id, nextRead, { location: cfi, percentage: pct })
+      .then(() => {
+        onProgressUpdated?.();
+      })
+      .catch(() => {});
+  }, [book.id, onProgressUpdated, progressPct]);
 
   const flushVisibleLocation = useCallback(() => {
     if (!initialDisplayDoneRef.current) return;
@@ -1124,6 +1148,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
 
     const initialEffective = resolveEffectiveBookProgress(book);
     const targetInitialLocation = initialEffective?.location || undefined;
+    const initialIsRead = Boolean(initialEffective?.isRead);
+    setIsRead(initialIsRead);
+    isReadRef.current = initialIsRead;
+    openedWhileReadRef.current = initialIsRead;
+    markedReadManuallyRef.current = false;
     initialDisplayDoneRef.current = false;
     userHasNavigatedRef.current = false;
     appliedTypographyKeyRef.current = null;
@@ -1617,7 +1646,19 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           if (initialDisplayDoneRef.current || userHasNavigatedRef.current) {
             setProgressPct(pct);
             if (cfi) {
-              persistEpubProgress(cfi, pct);
+              if (
+                isReadRef.current &&
+                userHasNavigatedRef.current &&
+                (openedWhileReadRef.current || pct < 98)
+              ) {
+                isReadRef.current = false;
+                openedWhileReadRef.current = false;
+                markedReadManuallyRef.current = false;
+                setIsRead(false);
+                persistEpubProgress(cfi, pct, false);
+              } else {
+                persistEpubProgress(cfi, pct);
+              }
             }
 
             const nextChWords =
@@ -3014,6 +3055,26 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               </button>
             ))}
           </div>
+
+          {/* Mark Read / Unread Toggle */}
+          <button
+            type="button"
+            onClick={handleToggleReadStatus}
+            aria-pressed={isRead}
+            title={isRead ? 'Marked as read · Click to mark unread' : 'Mark book as read'}
+            className={`px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              isRead
+                ? 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                : progressPct >= 95
+                  ? 'bg-[#9A3412] text-white border-[#9A3412] hover:bg-[#7C2D12]'
+                  : 'border-current/20 hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span className={isRead || progressPct >= 95 ? '' : 'hidden md:inline'}>
+              {isRead ? 'Read' : 'Mark Read'}
+            </span>
+          </button>
 
           {/* Reader Settings Page Button */}
           <button

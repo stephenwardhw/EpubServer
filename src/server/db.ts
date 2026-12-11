@@ -238,6 +238,7 @@ async function createSchema(): Promise<void> {
         book_id INT NOT NULL,
         location VARCHAR(512) NOT NULL DEFAULT '',
         percentage INT NOT NULL DEFAULT 0,
+        is_read TINYINT(1) NOT NULL DEFAULT 0,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         UNIQUE KEY uniq_user_book (user_id, book_id),
         CONSTRAINT fk_rp_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -322,6 +323,7 @@ async function createSchema(): Promise<void> {
         book_id INTEGER NOT NULL,
         location TEXT NOT NULL DEFAULT '',
         percentage INTEGER NOT NULL DEFAULT 0,
+        is_read INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL DEFAULT (datetime('now')),
         UNIQUE (user_id, book_id),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -358,6 +360,7 @@ async function createSchema(): Promise<void> {
 
   await ensureUsersExtraColumns();
   await ensureBooksExtraColumns();
+  await ensureReadingProgressExtraColumns();
 }
 
 async function ensureUsersExtraColumns(): Promise<void> {
@@ -428,6 +431,27 @@ async function ensureBooksExtraColumns(): Promise<void> {
     }
     if (!names.has('duration_seconds')) {
       sqliteDb.exec(`ALTER TABLE books ADD COLUMN duration_seconds INTEGER NOT NULL DEFAULT 0`);
+    }
+  }
+}
+
+async function ensureReadingProgressExtraColumns(): Promise<void> {
+  if (dbStatus.activeClient === 'mysql' && mysqlPool) {
+    const [cols] = await mysqlPool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'reading_progress'`,
+      [config.mysql.database]
+    );
+    const names = new Set((cols as Array<{ COLUMN_NAME: string }>).map((c) => c.COLUMN_NAME.toLowerCase()));
+    if (!names.has('is_read')) {
+      await mysqlPool.query(
+        `ALTER TABLE reading_progress ADD COLUMN is_read TINYINT(1) NOT NULL DEFAULT 0 AFTER percentage`
+      );
+    }
+  } else if (sqliteDb) {
+    const cols = sqliteDb.prepare(`PRAGMA table_info(reading_progress)`).all() as Array<{ name: string }>;
+    const names = new Set(cols.map((c) => c.name.toLowerCase()));
+    if (!names.has('is_read')) {
+      sqliteDb.exec(`ALTER TABLE reading_progress ADD COLUMN is_read INTEGER NOT NULL DEFAULT 0`);
     }
   }
 }

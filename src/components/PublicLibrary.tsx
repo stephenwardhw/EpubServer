@@ -22,6 +22,7 @@ import {
   fetchBooks,
   prefetchCurrentEpubs,
   prefetchEpubBook,
+  setBookReadStatus,
 } from '../api';
 import { useOfflineBookIds, useOnlineStatus } from '../hooks/usePWAInstall';
 import { applyPendingOfflineProgressToBooks, OFFLINE_PROGRESS_EVENT, resolveEffectiveBookProgress } from '../offlineCache';
@@ -87,6 +88,7 @@ export function PublicLibrary({
   const [currentPage, setCurrentPage] = useState(1);
   const [localRefresh, setLocalRefresh] = useState(0);
   const [clearingProgressId, setClearingProgressId] = useState<number | null>(null);
+  const [togglingReadId, setTogglingReadId] = useState<number | null>(null);
   const [cachingBookId, setCachingBookId] = useState<number | null>(null);
   const offlineBookIds = useOfflineBookIds();
   const isOnline = useOnlineStatus();
@@ -271,6 +273,26 @@ export function PublicLibrary({
     }
   };
 
+  const handleToggleReadStatus = async (book: Book) => {
+    const nextIsRead = !Boolean(book.progress?.isRead);
+    setTogglingReadId(book.id);
+    try {
+      const res = await setBookReadStatus(book.id, nextIsRead, book.progress);
+      const nextProgress = {
+        location: res.location,
+        percentage: res.percentage,
+        isRead: res.isRead,
+        updatedAt: res.updatedAt,
+      };
+      setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, progress: nextProgress } : b)));
+      setSelectedBook((prev) => (prev && prev.id === book.id ? { ...prev, progress: nextProgress } : prev));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update read status.');
+    } finally {
+      setTogglingReadId(null);
+    }
+  };
+
   const isUnfiltered =
     !query.trim() &&
     selectedGenre === 'all' &&
@@ -281,7 +303,12 @@ export function PublicLibrary({
   const continueReadingBooks = useMemo(() => {
     if (!user) return [];
     return books
-      .filter((b) => b.progress && (b.progress.percentage > 0 || Boolean(b.progress.location)))
+      .filter(
+        (b) =>
+          b.progress &&
+          !b.progress.isRead &&
+          (b.progress.percentage > 0 || Boolean(b.progress.location))
+      )
       .sort((a, b) => {
         const ta = new Date(a.progress?.updatedAt || 0).getTime() || 0;
         const tb = new Date(b.progress?.updatedAt || 0).getTime() || 0;
@@ -305,7 +332,7 @@ export function PublicLibrary({
 
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col">
-      <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-10 md:py-14 space-y-12">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-10 md:py-14 space-y-8 sm:space-y-12">
         {/* Curatorial Hero Split */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
           <div className="lg:col-span-7 flex flex-col justify-between py-2 space-y-6">
@@ -349,7 +376,7 @@ export function PublicLibrary({
           </div>
 
           <div className="lg:col-span-5">
-            <div className="h-64 sm:h-80 lg:h-full min-h-[280px] rounded-xl overflow-hidden border border-stone-200 dark:border-stone-800 bg-stone-100 dark:bg-stone-900">
+            <div className="h-48 sm:h-80 lg:h-full min-h-[190px] sm:min-h-[280px] rounded-xl overflow-hidden border border-stone-200 dark:border-stone-800 bg-stone-100 dark:bg-stone-900">
               <img
                 src="/src/assets/images/hero_library_reading_room_1796494732796.jpg"
                 alt="Sunlit oak reading table with linen-bound volumes and brass desk lamp"
@@ -377,19 +404,19 @@ export function PublicLibrary({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               {continueReadingBooks.map((book) => {
                 const pct = Math.max(0, Math.min(100, book.progress?.percentage ?? 0));
                 const isAudio = isAudiobookFormat(book.format);
                 return (
                   <div
                     key={`resume-${book.id}`}
-                    className="flex gap-3.5 p-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1A1816] hover:border-stone-300 dark:hover:border-stone-700 transition-colors"
+                    className="flex gap-3 sm:gap-3.5 p-2.5 sm:p-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1A1816] hover:border-stone-300 dark:hover:border-stone-700 transition-colors"
                   >
                     <button
                       type="button"
                       onClick={() => setSelectedBook(book)}
-                      className="w-16 shrink-0 cursor-pointer self-start"
+                      className="w-12 sm:w-16 shrink-0 cursor-pointer self-start"
                     >
                       <BookCover
                         title={book.title}
@@ -424,24 +451,36 @@ export function PublicLibrary({
                             style={{ width: `${Math.max(pct, 4)}%` }}
                           />
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onReadBook(book)}
-                          onMouseEnter={() => {
-                            if (!requiresReaderAuthForDownload && book.format === 'epub') {
-                              prefetchEpubBook(book, 'front');
-                            }
-                          }}
-                          onFocus={() => {
-                            if (!requiresReaderAuthForDownload && book.format === 'epub') {
-                              prefetchEpubBook(book, 'front');
-                            }
-                          }}
-                          className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer pt-0.5"
-                        >
-                          {isAudio ? <Headphones className="w-3.5 h-3.5" /> : <BookOpen className="w-3.5 h-3.5" />}
-                          {pct >= 100 ? (isAudio ? 'Listen Again' : 'Read Again') : 'Resume'}
-                        </button>
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onReadBook(book)}
+                            onMouseEnter={() => {
+                              if (!requiresReaderAuthForDownload && book.format === 'epub') {
+                                prefetchEpubBook(book, 'front');
+                              }
+                            }}
+                            onFocus={() => {
+                              if (!requiresReaderAuthForDownload && book.format === 'epub') {
+                                prefetchEpubBook(book, 'front');
+                              }
+                            }}
+                            className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {isAudio ? <Headphones className="w-3.5 h-3.5" /> : <BookOpen className="w-3.5 h-3.5" />}
+                            {pct >= 100 ? (isAudio ? 'Listen Again' : 'Read Again') : 'Resume'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={togglingReadId === book.id}
+                            onClick={() => void handleToggleReadStatus(book)}
+                            title="Mark book as read and remove from Continue Reading"
+                            className="text-[11px] font-medium text-stone-500 dark:text-stone-400 hover:text-emerald-700 dark:hover:text-emerald-400 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Mark Read
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -655,12 +694,12 @@ export function PublicLibrary({
               {error}
             </div>
           ) : loading ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-3.5 gap-y-6 sm:gap-x-6 sm:gap-y-8 lg:gap-x-7">
               {[1, 2, 3, 4].map((n) => (
-                <div key={n} className="space-y-3 animate-pulse">
+                <div key={n} className="space-y-2.5 animate-pulse">
                   <div className="aspect-[3/4] rounded-lg bg-stone-200 dark:bg-stone-800" />
-                  <div className="h-5 w-3/4 bg-stone-200 dark:bg-stone-800 rounded" />
-                  <div className="h-3.5 w-1/2 bg-stone-200 dark:bg-stone-800 rounded" />
+                  <div className="h-4 sm:h-5 w-3/4 bg-stone-200 dark:bg-stone-800 rounded" />
+                  <div className="h-3 sm:h-3.5 w-1/2 bg-stone-200 dark:bg-stone-800 rounded" />
                 </div>
               ))}
             </div>
@@ -742,92 +781,118 @@ export function PublicLibrary({
                             </span>
                           </div>
                           <ol className="divide-y divide-stone-200 dark:divide-stone-800">
-                            {items.map((book, idx) => (
-                              <li
-                                key={book.id}
-                                className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-stone-50/70 dark:hover:bg-stone-900/40"
-                              >
-                                <div className="flex items-center gap-4 min-w-0">
-                                  <span className="font-mono tabular-nums text-sm font-semibold text-[#9A3412] w-10 shrink-0">
-                                    #{book.seriesIndex ?? idx + 1}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedBook(book)}
-                                    className="w-11 shrink-0 cursor-pointer"
-                                  >
-                                    <BookCover
-                                      title={book.title}
-                                      author={book.author}
-                                      format={book.format}
-                                      coverPath={book.coverPath}
-                                      className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-800"
-                                    />
-                                  </button>
-                                  <div className="min-w-0">
+                            {items.map((book, idx) => {
+                              const isBookRead = Boolean(book.progress?.isRead);
+                              return (
+                                <li
+                                  key={book.id}
+                                  className="px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 hover:bg-stone-50/70 dark:hover:bg-stone-900/40"
+                                >
+                                  <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                                    <span className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#9A3412] w-8 sm:w-10 shrink-0">
+                                      #{book.seriesIndex ?? idx + 1}
+                                    </span>
                                     <button
                                       type="button"
                                       onClick={() => setSelectedBook(book)}
-                                      className="text-left block cursor-pointer"
+                                      className="relative w-9 sm:w-11 shrink-0 cursor-pointer"
                                     >
-                                      <p className="font-serif text-base font-medium text-[#1C1917] dark:text-[#F5F2EB] hover:text-[#9A3412] truncate">
-                                        {book.title}
-                                      </p>
+                                      <BookCover
+                                        title={book.title}
+                                        author={book.author}
+                                        format={book.format}
+                                        coverPath={book.coverPath}
+                                        className={`aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-800 ${
+                                          isBookRead ? 'ring-2 ring-emerald-600/40 dark:ring-emerald-500/40' : ''
+                                        }`}
+                                      />
                                     </button>
-                                    <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
-                                      {book.author} · {book.genre} ·{' '}
-                                      <span className="font-mono uppercase">{book.format}</span>
-                                      {book.durationSeconds > 0 ? (
-                                        <span className="font-mono tabular-nums"> · {formatDuration(book.durationSeconds)}</span>
-                                      ) : null}
-                                    </p>
-                                    {user && book.progress && (book.progress.percentage > 0 || book.progress.location) && (
-                                      <div className="mt-1.5 max-w-[14rem] space-y-1">
-                                        <div className="h-1 w-full rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
-                                          <div
-                                            className="h-full bg-[#9A3412]"
-                                            style={{ width: `${Math.max(book.progress.percentage, 4)}%` }}
-                                          />
-                                        </div>
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedBook(book)}
+                                          className="text-left block cursor-pointer min-w-0"
+                                        >
+                                          <p className="font-serif text-sm sm:text-base font-medium text-[#1C1917] dark:text-[#F5F2EB] hover:text-[#9A3412] truncate">
+                                            {book.title}
+                                          </p>
+                                        </button>
+                                        {isBookRead && (
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-medium bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 shrink-0">
+                                            <CheckCircle2 className="w-3 h-3" />
+                                            Read
+                                          </span>
+                                        )}
                                       </div>
-                                    )}
+                                      <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                                        {book.author} · {book.genre} ·{' '}
+                                        <span className="font-mono uppercase">{book.format}</span>
+                                        {book.durationSeconds > 0 ? (
+                                          <span className="font-mono tabular-nums"> · {formatDuration(book.durationSeconds)}</span>
+                                        ) : null}
+                                      </p>
+                                      {book.progress && (book.progress.percentage > 0 || book.progress.location || isBookRead) && (
+                                        <div className="mt-1.5 max-w-[14rem] space-y-1">
+                                          <div className="h-1 w-full rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
+                                            <div
+                                              className={`h-full ${isBookRead ? 'bg-emerald-600' : 'bg-[#9A3412]'}`}
+                                              style={{ width: `${isBookRead ? 100 : Math.max(book.progress.percentage, 4)}%` }}
+                                            />
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
                                   </div>
-                                </div>
 
-                                <div className="flex items-center gap-4 shrink-0 pl-14 sm:pl-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => onReadBook(book)}
-                                    className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer py-1 whitespace-nowrap"
-                                  >
-                                    {isAudiobookFormat(book.format) ? (
-                                      <Headphones className="w-3.5 h-3.5" />
-                                    ) : (
-                                      <BookOpen className="w-3.5 h-3.5" />
-                                    )}
-                                    {book.progress && (book.progress.percentage > 0 || book.progress.location)
-                                      ? book.progress.percentage >= 100
-                                        ? `Completed · ${isAudiobookFormat(book.format) ? 'Listen' : 'Read'} Again`
-                                        : `Resume (${book.progress.percentage}%)`
-                                      : isAudiobookFormat(book.format)
-                                        ? 'Listen'
-                                        : 'Read'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDownload(book)}
-                                    className="text-xs text-stone-500 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap"
-                                  >
-                                    {requiresReaderAuthForDownload ? (
-                                      <Lock className="w-3.5 h-3.5" />
-                                    ) : (
-                                      <Download className="w-3.5 h-3.5" />
-                                    )}
-                                    {requiresReaderAuthForDownload ? 'Sign in to Download' : 'Download'}
-                                  </button>
-                                </div>
-                              </li>
-                            ))}
+                                  <div className="flex flex-wrap items-center gap-3 sm:gap-4 shrink-0 pl-11 sm:pl-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => onReadBook(book)}
+                                      className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer py-1 whitespace-nowrap"
+                                    >
+                                      {isAudiobookFormat(book.format) ? (
+                                        <Headphones className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <BookOpen className="w-3.5 h-3.5" />
+                                      )}
+                                      {book.progress && (book.progress.percentage > 0 || book.progress.location || isBookRead)
+                                        ? isBookRead || book.progress.percentage >= 100
+                                          ? `${isAudiobookFormat(book.format) ? 'Listen' : 'Read'} Again`
+                                          : `Resume (${book.progress.percentage}%)`
+                                        : isAudiobookFormat(book.format)
+                                          ? 'Listen'
+                                          : 'Read'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={togglingReadId === book.id}
+                                      onClick={() => void handleToggleReadStatus(book)}
+                                      className={`text-xs inline-flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap disabled:opacity-50 ${
+                                        isBookRead
+                                          ? 'text-emerald-700 dark:text-emerald-400 hover:text-[#1C1917] dark:hover:text-white font-medium'
+                                          : 'text-stone-500 dark:text-stone-400 hover:text-emerald-700 dark:hover:text-emerald-400'
+                                      }`}
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      {isBookRead ? 'Mark Unread' : 'Mark Read'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDownload(book)}
+                                      className="text-xs text-stone-500 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap"
+                                    >
+                                      {requiresReaderAuthForDownload ? (
+                                        <Lock className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <Download className="w-3.5 h-3.5" />
+                                      )}
+                                      {requiresReaderAuthForDownload ? 'Sign in to Download' : 'Download'}
+                                    </button>
+                                  </div>
+                                </li>
+                              );
+                            })}
                           </ol>
                         </section>
                       );
@@ -844,49 +909,87 @@ export function PublicLibrary({
                           {standalone.length} {standalone.length === 1 ? 'volume' : 'volumes'}
                         </span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-7 gap-y-8">
-                        {standalone.map((book) => (
-                          <article key={book.id} className="group flex flex-col justify-between space-y-3">
-                            <div className="space-y-3">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedBook(book)}
-                                className="w-full block text-left rounded-lg cursor-pointer"
-                              >
-                                <BookCover
-                                  title={book.title}
-                                  author={book.author}
-                                  format={book.format}
-                                  coverPath={book.coverPath}
-                                  className="aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800"
-                                />
-                              </button>
-                              <div className="space-y-1">
-                                <h3 className="font-serif text-base font-medium line-clamp-2">{book.title}</h3>
-                                <p className="text-xs text-stone-600 dark:text-stone-300 truncate">{book.author}</p>
-                                {user && book.progress && (book.progress.percentage > 0 || book.progress.location) && (
-                                  <div className="pt-1 space-y-1">
-                                    <div className="h-1 w-full rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
-                                      <div
-                                        className="h-full bg-[#9A3412]"
-                                        style={{ width: `${Math.max(book.progress.percentage, 4)}%` }}
-                                      />
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-3.5 gap-y-6 sm:gap-x-6 sm:gap-y-8 lg:gap-x-7">
+                        {standalone.map((book) => {
+                          const isBookRead = Boolean(book.progress?.isRead);
+                          return (
+                            <article key={book.id} className="group flex flex-col justify-between space-y-2 sm:space-y-3">
+                              <div className="space-y-2 sm:space-y-3">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedBook(book)}
+                                  className="relative w-full block text-left rounded-lg cursor-pointer"
+                                >
+                                  {isBookRead && (
+                                    <span className="absolute top-1.5 right-1.5 sm:top-2 sm:right-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-medium bg-emerald-700/95 text-white shadow-xs backdrop-blur-xs">
+                                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                      Read
+                                    </span>
+                                  )}
+                                  <BookCover
+                                    title={book.title}
+                                    author={book.author}
+                                    format={book.format}
+                                    coverPath={book.coverPath}
+                                    className={`aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800 ${
+                                      isBookRead ? 'ring-2 ring-emerald-600/35 dark:ring-emerald-500/35' : ''
+                                    }`}
+                                  />
+                                </button>
+                                <div className="space-y-1">
+                                  <h3 className="font-serif text-sm sm:text-base font-medium leading-snug line-clamp-2">
+                                    {book.title}
+                                  </h3>
+                                  <p className="text-xs text-stone-600 dark:text-stone-300 truncate">{book.author}</p>
+                                  {book.progress && (book.progress.percentage > 0 || book.progress.location || isBookRead) && (
+                                    <div className="pt-1 space-y-1">
+                                      <div className="h-1 w-full rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
+                                        <div
+                                          className={`h-full ${isBookRead ? 'bg-emerald-600' : 'bg-[#9A3412]'}`}
+                                          style={{ width: `${isBookRead ? 100 : Math.max(book.progress.percentage, 4)}%` }}
+                                        />
+                                      </div>
                                     </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => onReadBook(book)}
-                                      className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1 cursor-pointer"
-                                    >
-                                      {book.progress.percentage >= 100
-                                        ? 'Completed · Read Again'
-                                        : `Resume (${book.progress.percentage}%)`}
-                                    </button>
-                                  </div>
-                                )}
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          </article>
-                        ))}
+                              <div className="pt-1.5 sm:pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onReadBook(book)}
+                                  className="text-[11px] sm:text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1 cursor-pointer py-0.5 whitespace-nowrap"
+                                >
+                                  {isAudiobookFormat(book.format) ? (
+                                    <Headphones className="w-3.5 h-3.5 shrink-0" />
+                                  ) : (
+                                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                  {book.progress && (book.progress.percentage > 0 || book.progress.location || isBookRead)
+                                    ? isBookRead || book.progress.percentage >= 100
+                                      ? `${isAudiobookFormat(book.format) ? 'Listen' : 'Read'} Again`
+                                      : `Resume (${book.progress.percentage}%)`
+                                    : isAudiobookFormat(book.format)
+                                      ? 'Listen'
+                                      : 'Read'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={togglingReadId === book.id}
+                                  onClick={() => void handleToggleReadStatus(book)}
+                                  title={isBookRead ? 'Marked as read · Click to mark unread' : 'Mark as read'}
+                                  className={`text-[11px] sm:text-xs inline-flex items-center gap-1 cursor-pointer py-0.5 whitespace-nowrap disabled:opacity-50 ${
+                                    isBookRead
+                                      ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                                      : 'text-stone-500 dark:text-stone-400 hover:text-emerald-700 dark:hover:text-emerald-400'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="hidden sm:inline">{isBookRead ? 'Read' : 'Mark Read'}</span>
+                                </button>
+                              </div>
+                            </article>
+                          );
+                        })}
                       </div>
                     </section>
                   )}
@@ -894,27 +997,37 @@ export function PublicLibrary({
               );
             })()
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-7 gap-y-10">
-              {pagedBooks.map((book) => (
-                <article key={book.id} className="group flex flex-col justify-between space-y-3">
-                  <div className="space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-3.5 gap-y-6 sm:gap-x-6 sm:gap-y-8 lg:gap-x-7 lg:gap-y-10">
+              {pagedBooks.map((book) => {
+                const isBookRead = Boolean(book.progress?.isRead);
+                return (
+                <article key={book.id} className="group flex flex-col justify-between space-y-2 sm:space-y-3">
+                  <div className="space-y-2 sm:space-y-3">
                     <button
                       type="button"
                       onClick={() => setSelectedBook(book)}
-                      className="w-full block text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded-lg cursor-pointer"
+                      className="relative w-full block text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded-lg cursor-pointer"
                     >
+                      {isBookRead && (
+                        <span className="absolute top-1.5 right-1.5 sm:top-2 sm:right-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-medium bg-emerald-700/95 text-white shadow-xs backdrop-blur-xs">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          Read
+                        </span>
+                      )}
                       <BookCover
                         title={book.title}
                         author={book.author}
                         format={book.format}
                         coverPath={book.coverPath}
-                        className="aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800"
+                        className={`aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800 ${
+                          isBookRead ? 'ring-2 ring-emerald-600/35 dark:ring-emerald-500/35' : ''
+                        }`}
                       />
                     </button>
 
                     <div className="space-y-1">
                       {book.series && (
-                        <p className="text-xs font-mono tabular-nums text-[#9A3412] dark:text-[#FDBA74] truncate">
+                        <p className="text-[11px] sm:text-xs font-mono tabular-nums text-[#9A3412] dark:text-[#FDBA74] truncate">
                           {book.series}
                           {book.seriesIndex !== null ? ` · #${book.seriesIndex}` : ''}
                         </p>
@@ -924,12 +1037,12 @@ export function PublicLibrary({
                         onClick={() => setSelectedBook(book)}
                         className="text-left block w-full cursor-pointer"
                       >
-                        <h3 className="font-serif text-lg leading-snug font-medium text-[#1C1917] dark:text-[#F5F2EB] group-hover:text-[#9A3412] transition-colors line-clamp-2">
+                        <h3 className="font-serif text-sm sm:text-lg leading-snug font-medium text-[#1C1917] dark:text-[#F5F2EB] group-hover:text-[#9A3412] transition-colors line-clamp-2">
                           {book.title}
                         </h3>
                       </button>
-                      <p className="text-sm text-stone-600 dark:text-stone-300 truncate">{book.author}</p>
-                      <div className="flex items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400 flex-wrap">
+                      <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 truncate">{book.author}</p>
+                      <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 flex-wrap">
                         <span>{book.genre}</span>
                         <span aria-hidden="true">·</span>
                         <span className="uppercase font-mono">{book.format}</span>
@@ -952,12 +1065,12 @@ export function PublicLibrary({
                           </>
                         )}
                       </div>
-                      {user && book.progress && (book.progress.percentage > 0 || book.progress.location) && (
+                      {book.progress && (book.progress.percentage > 0 || book.progress.location || isBookRead) && (
                         <div className="pt-1.5 space-y-1">
                           <div className="h-1 w-full rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
                             <div
-                              className="h-full bg-[#9A3412] transition-all"
-                              style={{ width: `${Math.max(book.progress.percentage, 4)}%` }}
+                              className={`h-full transition-all ${isBookRead ? 'bg-emerald-600' : 'bg-[#9A3412]'}`}
+                              style={{ width: `${isBookRead ? 100 : Math.max(book.progress.percentage, 4)}%` }}
                             />
                           </div>
                         </div>
@@ -965,7 +1078,7 @@ export function PublicLibrary({
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between gap-2">
+                  <div className="pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between gap-1.5">
                     <button
                       type="button"
                       onClick={() => onReadBook(book)}
@@ -979,41 +1092,62 @@ export function PublicLibrary({
                           prefetchEpubBook(book, 'front');
                         }
                       }}
-                      className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer py-1 whitespace-nowrap"
+                      className="text-[11px] sm:text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer py-1 whitespace-nowrap min-w-0 truncate"
                     >
                       {isAudiobookFormat(book.format) ? (
-                        <Headphones className="w-3.5 h-3.5" />
+                        <Headphones className="w-3.5 h-3.5 shrink-0" />
                       ) : (
-                        <BookOpen className="w-3.5 h-3.5" />
+                        <BookOpen className="w-3.5 h-3.5 shrink-0" />
                       )}
-                      {book.progress && (book.progress.percentage > 0 || book.progress.location)
-                        ? book.progress.percentage >= 100
-                          ? `Completed · ${isAudiobookFormat(book.format) ? 'Listen' : 'Read'} Again`
+                      {book.progress && (book.progress.percentage > 0 || book.progress.location || isBookRead)
+                        ? isBookRead || book.progress.percentage >= 100
+                          ? `${isAudiobookFormat(book.format) ? 'Listen' : 'Read'} Again`
                           : `Resume (${book.progress.percentage}%)`
                         : isAudiobookFormat(book.format)
-                          ? 'Listen Now'
+                          ? 'Listen'
                           : 'Read Now'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDownload(book)}
-                      title={
-                        requiresReaderAuthForDownload
-                          ? 'Reader sign-in required outside local VPN'
-                          : 'Download file to device'
-                      }
-                      className="text-xs text-stone-500 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap"
-                    >
-                      {requiresReaderAuthForDownload ? (
-                        <Lock className="w-3.5 h-3.5" />
-                      ) : (
-                        <Download className="w-3.5 h-3.5" />
-                      )}
-                      {requiresReaderAuthForDownload ? 'Sign in to Download' : 'Download'}
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={togglingReadId === book.id}
+                        onClick={() => void handleToggleReadStatus(book)}
+                        title={isBookRead ? 'Marked as read · Click to mark unread' : 'Mark as read'}
+                        aria-label={isBookRead ? `Mark ${book.title} as unread` : `Mark ${book.title} as read`}
+                        className={`text-[11px] sm:text-xs inline-flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap disabled:opacity-50 ${
+                          isBookRead
+                            ? 'text-emerald-700 dark:text-emerald-400 hover:text-[#1C1917] dark:hover:text-white font-medium'
+                            : 'text-stone-500 dark:text-stone-400 hover:text-emerald-700 dark:hover:text-emerald-400'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span className="hidden sm:inline">{isBookRead ? 'Unread' : 'Mark Read'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownload(book)}
+                        title={
+                          requiresReaderAuthForDownload
+                            ? 'Reader sign-in required outside local VPN'
+                            : 'Download file to device'
+                        }
+                        aria-label={requiresReaderAuthForDownload ? 'Sign in to Download' : `Download ${book.title}`}
+                        className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 hover:text-[#1C1917] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap"
+                      >
+                        {requiresReaderAuthForDownload ? (
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span className="hidden sm:inline">
+                          {requiresReaderAuthForDownload ? 'Sign in' : 'Download'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -1096,9 +1230,17 @@ export function PublicLibrary({
         <div className="fixed inset-0 h-[100dvh] z-40 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto">
           <div className="my-auto w-full max-w-2xl max-h-full bg-[#FBF9F5] dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] border border-stone-200 dark:border-stone-800 rounded-xl shadow-2xl overflow-hidden flex flex-col">
             <div className="flex items-center justify-between px-5 pt-3.5 pb-2.5 border-b border-stone-200/70 dark:border-stone-800/70 shrink-0">
-              <span className="text-xs font-mono uppercase tracking-wider text-stone-500 dark:text-stone-400 truncate pr-2">
-                {selectedBook.genre} · {selectedBook.format.toUpperCase()}
-              </span>
+              <div className="flex items-center gap-2 min-w-0 pr-2">
+                <span className="text-xs font-mono uppercase tracking-wider text-stone-500 dark:text-stone-400 truncate">
+                  {selectedBook.genre} · {selectedBook.format.toUpperCase()}
+                </span>
+                {selectedBook.progress?.isRead && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 shrink-0">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Read
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setSelectedBook(null)}
@@ -1109,13 +1251,21 @@ export function PublicLibrary({
               </button>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 pb-6 sm:pb-7 pt-4 grid grid-cols-1 sm:grid-cols-12 gap-5 sm:gap-6 items-start">
-              <div className="sm:col-span-5 max-w-[11rem] w-full mx-auto sm:max-w-none">
+              <div className="sm:col-span-5 max-w-[8.5rem] w-full mx-auto sm:max-w-none relative">
+                {selectedBook.progress?.isRead && (
+                  <span className="absolute top-2 right-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-700/95 text-white shadow-xs">
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                    Read
+                  </span>
+                )}
                 <BookCover
                   title={selectedBook.title}
                   author={selectedBook.author}
                   format={selectedBook.format}
                   coverPath={selectedBook.coverPath}
-                  className="aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800"
+                  className={`aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800 ${
+                    selectedBook.progress?.isRead ? 'ring-2 ring-emerald-600/35 dark:ring-emerald-500/35' : ''
+                  }`}
                 />
               </div>
               <div className="sm:col-span-7 space-y-4 min-w-0">
@@ -1172,33 +1322,48 @@ export function PublicLibrary({
                     <dt className="text-stone-400">ISBN</dt>
                     <dd className="font-mono tabular-nums truncate">{selectedBook.isbn || '—'}</dd>
                   </div>
-                  {user &&
-                    selectedBook.progress &&
-                    (selectedBook.progress.percentage > 0 || Boolean(selectedBook.progress.location)) && (
+                  {selectedBook.progress &&
+                    (selectedBook.progress.percentage > 0 ||
+                      Boolean(selectedBook.progress.location) ||
+                      Boolean(selectedBook.progress.isRead)) && (
                       <div className="col-span-2 pt-2 border-t border-stone-200 dark:border-stone-800 space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <dt className="text-stone-400">Your Reading Progress</dt>
                           <div className="flex items-center gap-3">
-                            <dd className="font-mono tabular-nums font-medium text-[#9A3412] dark:text-[#FDBA74]">
-                              {selectedBook.progress.percentage >= 100
-                                ? 'Completed (100%)'
-                                : `${selectedBook.progress.percentage}% complete`}
-                            </dd>
-                            <button
-                              type="button"
-                              disabled={clearingProgressId === selectedBook.id}
-                              onClick={() => void handleClearProgress(selectedBook)}
-                              className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 cursor-pointer"
+                            <dd
+                              className={`font-mono tabular-nums font-medium ${
+                                selectedBook.progress.isRead
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-[#9A3412] dark:text-[#FDBA74]'
+                              }`}
                             >
-                              <RotateCcw className="w-3 h-3" />
-                              Reset Progress
-                            </button>
+                              {selectedBook.progress.isRead
+                                ? 'Marked as Read'
+                                : selectedBook.progress.percentage >= 100
+                                  ? 'Completed (100%)'
+                                  : `${selectedBook.progress.percentage}% complete`}
+                            </dd>
+                            {user && (
+                              <button
+                                type="button"
+                                disabled={clearingProgressId === selectedBook.id}
+                                onClick={() => void handleClearProgress(selectedBook)}
+                                className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                Reset Progress
+                              </button>
+                            )}
                           </div>
                         </div>
                         <div className="h-1.5 w-full rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
                           <div
-                            className="h-full bg-[#9A3412] transition-all"
-                            style={{ width: `${Math.max(selectedBook.progress.percentage, 4)}%` }}
+                            className={`h-full transition-all ${
+                              selectedBook.progress.isRead ? 'bg-emerald-600' : 'bg-[#9A3412]'
+                            }`}
+                            style={{
+                              width: `${selectedBook.progress.isRead ? 100 : Math.max(selectedBook.progress.percentage, 4)}%`,
+                            }}
                           />
                         </div>
                       </div>
@@ -1234,6 +1399,12 @@ export function PublicLibrary({
                                 #{vol.seriesIndex ?? i + 1}
                               </span>
                               <span className="truncate">{vol.title}</span>
+                              {vol.progress?.isRead && (
+                                <CheckCircle2
+                                  className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0 ml-auto"
+                                  aria-label="Read"
+                                />
+                              )}
                             </button>
                           </li>
                         ))}
@@ -1258,6 +1429,19 @@ export function PublicLibrary({
                       <BookOpen className="w-4 h-4" />
                     )}
                     {isAudiobookFormat(selectedBook.format) ? 'Open Audio Player' : 'Open Reader'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={togglingReadId === selectedBook.id}
+                    onClick={() => void handleToggleReadStatus(selectedBook)}
+                    className={`px-4 py-2.5 text-sm font-medium rounded-lg border inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 transition-colors ${
+                      selectedBook.progress?.isRead
+                        ? 'border-emerald-600/40 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70'
+                        : 'border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    {selectedBook.progress?.isRead ? 'Read · Mark as Unread' : 'Mark as Read'}
                   </button>
                   <button
                     type="button"

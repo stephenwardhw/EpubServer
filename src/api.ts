@@ -9,6 +9,7 @@ import {
   prefetchEpubBookInBackground,
   queueOfflineProgress,
   readPendingProgressMap,
+  recordLocalBookReadStatus,
   recordLocalReadingProgress,
   scheduleCurrentEpubPrefetch,
 } from './offlineCache';
@@ -303,24 +304,74 @@ export async function downloadBookFile(book: Book): Promise<void> {
   anchor.remove();
 }
 
-export async function saveReadingProgress(bookId: number, location: string, percentage: number): Promise<void> {
-  if (!location) return;
-  recordLocalReadingProgress(bookId, location, percentage);
+export async function saveReadingProgress(
+  bookId: number,
+  location: string,
+  percentage: number,
+  options?: { isRead?: boolean }
+): Promise<void> {
+  if (!location && typeof options?.isRead !== 'boolean') return;
+  const progressOpts = typeof options?.isRead === 'boolean' ? { isRead: options.isRead } : undefined;
+  recordLocalReadingProgress(bookId, location, percentage, progressOpts);
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    queueOfflineProgress(bookId, location, percentage);
+    queueOfflineProgress(bookId, location, percentage, progressOpts);
     return;
   }
   try {
     await apiRequest(`/api/books/${bookId}/progress`, {
       method: 'POST',
-      body: JSON.stringify({ location, percentage }),
+      body: JSON.stringify({
+        location,
+        percentage,
+        ...(typeof options?.isRead === 'boolean' ? { isRead: options.isRead } : {}),
+      }),
     });
     clearQueuedOfflineProgress(bookId);
   } catch (err) {
     const status = (err as { status?: number })?.status;
     if (status === 401 || status === 403 || status === 404) return;
     // Network drop or transient server error: queue progress locally to sync when back online
-    queueOfflineProgress(bookId, location, percentage);
+    queueOfflineProgress(bookId, location, percentage, progressOpts);
+  }
+}
+
+export async function setBookReadStatus(
+  bookId: number,
+  isRead: boolean,
+  fallbackProgress?: { location?: string; percentage?: number } | null
+): Promise<{ isRead: boolean; location: string; percentage: number; updatedAt: string }> {
+  const localState = recordLocalBookReadStatus(bookId, isRead, fallbackProgress);
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    queueOfflineProgress(bookId, localState.location, localState.percentage, { isRead });
+    return localState;
+  }
+  try {
+    const res = await apiRequest<{
+      ok: boolean;
+      isRead: boolean;
+      location: string;
+      percentage: number;
+      updatedAt: string;
+    }>(`/api/books/${bookId}/read-status`, {
+      method: 'POST',
+      body: JSON.stringify({ isRead }),
+    });
+    clearQueuedOfflineProgress(bookId);
+    return {
+      isRead: Boolean(res.isRead),
+      location: res.location,
+      percentage: res.percentage,
+      updatedAt: res.updatedAt,
+    };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 401 || status === 403) {
+      // Guest / local-VPN mode keeps read toggle cleanly in localStorage without failing
+      return localState;
+    }
+    if (status === 404) throw err;
+    queueOfflineProgress(bookId, localState.location, localState.percentage, { isRead });
+    return localState;
   }
 }
 
@@ -332,10 +383,21 @@ export async function flushQueuedOfflineProgress(): Promise<number> {
   let flushed = 0;
   for (const entry of entries) {
     try {
-      await apiRequest(`/api/books/${entry.bookId}/progress`, {
-        method: 'POST',
-        body: JSON.stringify({ location: entry.location, percentage: entry.percentage }),
-      });
+      if (entry.location) {
+        await apiRequest(`/api/books/${entry.bookId}/progress`, {
+          method: 'POST',
+          body: JSON.stringify({
+            location: entry.location,
+            percentage: entry.percentage,
+            ...(typeof entry.isRead === 'boolean' ? { isRead: entry.isRead } : {}),
+          }),
+        });
+      } else if (typeof entry.isRead === 'boolean') {
+        await apiRequest(`/api/books/${entry.bookId}/read-status`, {
+          method: 'POST',
+          body: JSON.stringify({ isRead: entry.isRead }),
+        });
+      }
       clearQueuedOfflineProgress(entry.bookId);
       flushed += 1;
     } catch (err) {
