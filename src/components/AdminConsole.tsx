@@ -173,6 +173,12 @@ export function AdminConsole({
     description: '',
   });
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{
+    current: number;
+    total: number;
+    filename: string;
+    target: 'catalogue' | 'inbox';
+  } | null>(null);
   const [enrichingId, setEnrichingId] = useState<number | null>(null);
   const [inlineGenreEditingBookId, setInlineGenreEditingBookId] = useState<number | null>(null);
   const [inlineGenreDraft, setInlineGenreDraft] = useState('');
@@ -452,17 +458,62 @@ export function AdminConsole({
     setTimeout(() => setNotice(''), 4000);
   };
 
-  const handleUpload = async (file: File, target: 'catalogue' | 'inbox') => {
+  const handleUploadFiles = async (fileList: FileList | File[], target: 'catalogue' | 'inbox') => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
     setUploading(true);
     setError('');
+    let uploadedCount = 0;
+    let lastSingleMessage = '';
+    const failures: string[] = [];
+
     try {
-      const res = await uploadBookFile(file, target);
-      showNotice(res.message || `Uploaded ${file.name} to catalogue.`);
-      await loadAdminData();
-      onCatalogChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed');
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        setUploadProgress({
+          current: i + 1,
+          total: files.length,
+          filename: file.name,
+          target,
+        });
+        try {
+          const res = await uploadBookFile(file, target);
+          uploadedCount += 1;
+          if (res.message) lastSingleMessage = res.message;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Upload failed';
+          failures.push(`${file.name}: ${msg}`);
+        }
+      }
+
+      if (uploadedCount > 0) {
+        if (target === 'inbox') {
+          showNotice(
+            uploadedCount === 1
+              ? lastSingleMessage || `Uploaded ${files[0].name} to watch inbox.`
+              : `Uploaded ${uploadedCount} of ${files.length} file(s) to watch inbox. Run a directory scan or wait for the scheduled scanner.`
+          );
+        } else {
+          showNotice(
+            uploadedCount === 1
+              ? lastSingleMessage || `Uploaded ${files[0].name} to catalogue.`
+              : `Uploaded ${uploadedCount} of ${files.length} file(s) to catalogue.`
+          );
+        }
+        await loadAdminData();
+        onCatalogChanged();
+      }
+
+      if (failures.length > 0) {
+        setError(
+          failures.length === 1
+            ? failures[0]
+            : `${failures.length} upload(s) failed — ${failures.join(' · ')}`
+        );
+      }
     } finally {
+      setUploadProgress(null);
       setUploading(false);
     }
   };
@@ -1172,6 +1223,16 @@ export function AdminConsole({
           </div>
         )}
 
+        {uploadProgress && (
+          <div className="border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 rounded-lg px-4 py-3 text-sm flex items-center gap-2">
+            <Upload className="w-4 h-4 shrink-0 animate-pulse" />
+            <span className="truncate">
+              Uploading file {uploadProgress.current} of {uploadProgress.total}:{' '}
+              <span className="font-medium">{uploadProgress.filename}</span>
+            </span>
+          </div>
+        )}
+
         {notice && (
           <div className="border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 rounded-lg px-4 py-3 text-sm flex items-center gap-2">
             <Check className="w-4 h-4 shrink-0" />
@@ -1295,17 +1356,27 @@ export function AdminConsole({
                   <Sparkles className="w-3.5 h-3.5" />
                   {detectingSeries ? 'Detecting Series...' : 'Auto-Detect Series Online'}
                 </button>
-                <label className="px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] inline-flex items-center gap-2 cursor-pointer">
+                <label
+                  className={`px-4 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white inline-flex items-center gap-2 ${
+                    uploading ? 'opacity-60 cursor-not-allowed' : 'hover:bg-[#7C2D12] cursor-pointer'
+                  }`}
+                >
                   <Upload className="w-3.5 h-3.5" />
-                  {uploading ? 'Uploading...' : 'Select Book / Audio'}
+                  {uploading && uploadProgress?.target === 'catalogue'
+                    ? uploadProgress.total > 1
+                      ? `Uploading ${uploadProgress.current}/${uploadProgress.total}...`
+                      : 'Uploading...'
+                    : 'Select Book / Audio'}
                   <input
                     type="file"
+                    multiple
                     accept={BOOK_UPLOAD_ACCEPT}
                     className="hidden"
                     disabled={uploading}
                     onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleUpload(f, 'catalogue');
+                      if (e.target.files && e.target.files.length > 0) {
+                        void handleUploadFiles(e.target.files, 'catalogue');
+                      }
                       e.currentTarget.value = '';
                     }}
                   />
@@ -2289,15 +2360,29 @@ export function AdminConsole({
                   >
                     Drop Sample Book into Inbox
                   </button>
-                  <label className="px-3.5 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer">
-                    Upload to Inbox
+                  <label
+                    className={`px-3.5 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 inline-flex items-center gap-1.5 ${
+                      uploading
+                        ? 'opacity-60 cursor-not-allowed'
+                        : 'hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer'
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploading && uploadProgress?.target === 'inbox'
+                      ? uploadProgress.total > 1
+                        ? `Uploading ${uploadProgress.current}/${uploadProgress.total}...`
+                        : 'Uploading...'
+                      : 'Upload Files to Inbox'}
                     <input
                       type="file"
+                      multiple
                       accept={BOOK_UPLOAD_ACCEPT}
                       className="hidden"
+                      disabled={uploading}
                       onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleUpload(f, 'inbox');
+                        if (e.target.files && e.target.files.length > 0) {
+                          void handleUploadFiles(e.target.files, 'inbox');
+                        }
                         e.currentTarget.value = '';
                       }}
                     />

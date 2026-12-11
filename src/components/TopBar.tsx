@@ -1,4 +1,17 @@
-import { BookOpen } from 'lucide-react';
+import {
+  BookOpen,
+  ChevronDown,
+  Info,
+  Layers,
+  Library,
+  LogIn,
+  LogOut,
+  Moon,
+  Shield,
+  Smartphone,
+  Sun,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type { User } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -10,6 +23,8 @@ interface TopBarProps {
   onOpenAuth: () => void;
   onOpenAbout: () => void;
   onSignOut: () => void;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
   user: User | null;
 }
 
@@ -21,25 +36,213 @@ export function TopBar({
   onOpenAuth,
   onOpenAbout,
   onSignOut,
+  darkMode,
+  onToggleDarkMode,
   user,
 }: TopBarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      if (
+        menuContainerRef.current &&
+        event.target instanceof Node &&
+        !menuContainerRef.current.contains(event.target)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpen]);
+
+  const runMenuAction = (action: () => void) => {
+    setMenuOpen(false);
+    action();
+  };
+
   return (
     <header className="sticky top-0 z-30 border-b border-stone-200 dark:border-stone-800 bg-[#FBF9F5]/95 dark:bg-[#121110]/95 backdrop-blur-sm">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
-        {/* Zone 1: Brand icon + single wordmark */}
-        <button
-          type="button"
-          onClick={() => onNavigate('library')}
-          className="inline-flex items-center gap-2.5 font-serif text-2xl font-semibold tracking-tight text-[#1C1917] dark:text-[#F5F2EB] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded-sm"
-        >
-          <img
-            src="/icon.svg"
-            alt=""
-            aria-hidden="true"
-            className="w-7 h-7 rounded-md shrink-0 ring-1 ring-stone-200/80 dark:ring-stone-700/80"
-          />
-          <span>Bookshelf</span>
-        </button>
+        {/* Zone 1: Top-left icon operations menu trigger + Bookshelf title */}
+        <div ref={menuContainerRef} className="relative flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setMenuOpen((open) => !open)}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-label="Open operations menu"
+            title="Operations menu"
+            className={`inline-flex items-center gap-1 p-1 -ml-1 rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] ${
+              menuOpen
+                ? 'bg-stone-200/80 dark:bg-stone-800'
+                : 'hover:bg-stone-100 dark:hover:bg-stone-800/80'
+            }`}
+          >
+            <img
+              src="/icon.svg"
+              alt=""
+              aria-hidden="true"
+              className="w-7 h-7 rounded-md shrink-0 ring-1 ring-stone-200/80 dark:ring-stone-700/80"
+            />
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-stone-500 dark:text-stone-400 transition-transform ${
+                menuOpen ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMenuOpen(false);
+              onNavigate('library');
+            }}
+            className="font-serif text-2xl font-semibold tracking-tight text-[#1C1917] dark:text-[#F5F2EB] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded-sm"
+          >
+            Bookshelf
+          </button>
+
+          {menuOpen && (
+            <div
+              role="menu"
+              aria-label="Bookshelf operations"
+              className="absolute left-0 top-full mt-2 w-64 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1A1816] shadow-xl py-1.5 z-50"
+            >
+              {user && (
+                <div className="px-3.5 py-2 border-b border-stone-200 dark:border-stone-800 mb-1">
+                  <p className="text-xs font-medium text-[#1C1917] dark:text-[#F5F2EB] truncate">
+                    {user.username}
+                  </p>
+                  <p className="text-[11px] uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                    {user.role}
+                  </p>
+                </div>
+              )}
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() =>
+                  runMenuAction(() => {
+                    onNavigate('library');
+                    onScrollToSection('catalog-shelf');
+                  })
+                }
+                className={`w-full px-3.5 py-2 text-left text-sm flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  activeRoute === 'library'
+                    ? 'text-[#9A3412] dark:text-[#FDBA74] bg-[#9A3412]/5 dark:bg-[#9A3412]/15 font-medium'
+                    : 'text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800'
+                }`}
+              >
+                <Library className="w-4 h-4 shrink-0" />
+                <span>Catalogue</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() =>
+                  runMenuAction(() => {
+                    onNavigate('library');
+                    onScrollToSection('genre-browse');
+                  })
+                }
+                className="w-full px-3.5 py-2 text-left text-sm text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <Layers className="w-4 h-4 shrink-0" />
+                <span>Browse Genres</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => runMenuAction(onOpenOpds)}
+                className="w-full px-3.5 py-2 text-left text-sm text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <Smartphone className="w-4 h-4 shrink-0" />
+                <span>eReader Sync (OPDS)</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => runMenuAction(() => onNavigate('admin'))}
+                className={`w-full px-3.5 py-2 text-left text-sm flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  activeRoute === 'admin'
+                    ? 'text-[#9A3412] dark:text-[#FDBA74] bg-[#9A3412]/5 dark:bg-[#9A3412]/15 font-medium'
+                    : 'text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800'
+                }`}
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span>Admin Console</span>
+              </button>
+
+              <div className="my-1 border-t border-stone-200 dark:border-stone-800" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => runMenuAction(onToggleDarkMode)}
+                className="w-full px-3.5 py-2 text-left text-sm text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                {darkMode ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
+                <span>{darkMode ? 'Switch to Paper Light' : 'Switch to Night Slate'}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => runMenuAction(onOpenAbout)}
+                className="w-full px-3.5 py-2 text-left text-sm text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <Info className="w-4 h-4 shrink-0" />
+                <span>About Bookshelf</span>
+              </button>
+
+              <div className="my-1 border-t border-stone-200 dark:border-stone-800" />
+
+              {user ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runMenuAction(onSignOut)}
+                  className="w-full px-3.5 py-2 text-left text-sm text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span>Sign Out</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runMenuAction(onOpenAuth)}
+                  className="w-full px-3.5 py-2 text-left text-sm font-medium text-[#9A3412] dark:text-[#FDBA74] hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4 shrink-0" />
+                  <span>Sign In</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Zone 2: 4 single-line text navigation links */}
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-stone-600 dark:text-stone-300">

@@ -195,6 +195,8 @@ export default function App() {
           void refreshMetaAndAuth();
         }}
         onSignOut={handleSignOut}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
         user={user}
       />
 
