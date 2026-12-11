@@ -86,7 +86,6 @@ export function PublicLibrary({
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
   const [pageSize, setPageSize] = useState<PageSizeOption>(25);
   const [currentPage, setCurrentPage] = useState(1);
-  const [localRefresh, setLocalRefresh] = useState(0);
   const [clearingProgressId, setClearingProgressId] = useState<number | null>(null);
   const [togglingReadId, setTogglingReadId] = useState<number | null>(null);
   const [cachingBookId, setCachingBookId] = useState<number | null>(null);
@@ -191,7 +190,7 @@ export function PublicLibrary({
       active = false;
       clearTimeout(timer);
     };
-  }, [query, selectedGenre, selectedAuthor, selectedSeries, selectedFormat, user?.id, refreshSignal, localRefresh]);
+  }, [query, selectedGenre, selectedAuthor, selectedSeries, selectedFormat, user?.id, refreshSignal]);
 
   useEffect(() => {
     const syncLocalProgress = () => {
@@ -265,9 +264,8 @@ export function PublicLibrary({
       await clearReadingProgress(book.id);
       setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, progress: null } : b)));
       setSelectedBook((prev) => (prev && prev.id === book.id ? { ...prev, progress: null } : prev));
-      setLocalRefresh((n) => n + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reset reading progress.');
+      setError(err instanceof Error ? err.message : 'Unable to remove book from reading list.');
     } finally {
       setClearingProgressId(null);
     }
@@ -428,15 +426,27 @@ export function PublicLibrary({
                     </button>
                     <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
                       <div className="space-y-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedBook(book)}
-                          className="text-left block w-full cursor-pointer"
-                        >
-                          <h3 className="font-serif text-sm font-medium text-[#1C1917] dark:text-[#F5F2EB] hover:text-[#9A3412] line-clamp-2 leading-snug">
-                            {book.title}
-                          </h3>
-                        </button>
+                        <div className="flex items-start justify-between gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBook(book)}
+                            className="text-left block flex-1 min-w-0 cursor-pointer"
+                          >
+                            <h3 className="font-serif text-sm font-medium text-[#1C1917] dark:text-[#F5F2EB] hover:text-[#9A3412] line-clamp-2 leading-snug">
+                              {book.title}
+                            </h3>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={clearingProgressId === book.id}
+                            onClick={() => void handleClearProgress(book)}
+                            title="Remove from Continue Reading"
+                            aria-label={`Remove ${book.title} from Continue Reading`}
+                            className="p-1 -mr-1 -mt-0.5 rounded-md text-stone-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                         <p className="text-xs text-stone-500 dark:text-stone-400 truncate">{book.author}</p>
                       </div>
 
