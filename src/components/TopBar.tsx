@@ -25,6 +25,7 @@ interface TopBarProps {
   onSignOut: () => void;
   darkMode: boolean;
   onToggleDarkMode: () => void;
+  canAccessAdmin: boolean;
   user: User | null;
 }
 
@@ -38,6 +39,7 @@ export function TopBar({
   onSignOut,
   darkMode,
   onToggleDarkMode,
+  canAccessAdmin,
   user,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -181,19 +183,21 @@ export function TopBar({
                 <span>eReader Sync (OPDS)</span>
               </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => runMenuAction(() => onNavigate('admin'))}
-                className={`w-full px-3.5 py-2 text-left text-sm flex items-center gap-2.5 transition-colors cursor-pointer ${
-                  activeRoute === 'admin'
-                    ? 'text-[#9A3412] dark:text-[#FDBA74] bg-[#9A3412]/5 dark:bg-[#9A3412]/15 font-medium'
-                    : 'text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800'
-                }`}
-              >
-                <Shield className="w-4 h-4 shrink-0" />
-                <span>Admin Console</span>
-              </button>
+              {canAccessAdmin && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => runMenuAction(() => onNavigate('admin'))}
+                  className={`w-full px-3.5 py-2 text-left text-sm flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    activeRoute === 'admin'
+                      ? 'text-[#9A3412] dark:text-[#FDBA74] bg-[#9A3412]/5 dark:bg-[#9A3412]/15 font-medium'
+                      : 'text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800'
+                  }`}
+                >
+                  <Shield className="w-4 h-4 shrink-0" />
+                  <span>Admin Console</span>
+                </button>
+              )}
 
               <div className="my-1 border-t border-stone-200 dark:border-stone-800" />
 
@@ -277,17 +281,19 @@ export function TopBar({
           >
             eReader Sync
           </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('admin')}
-            className={`hover:text-[#1C1917] dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 border-b ${
-              activeRoute === 'admin'
-                ? 'border-[#9A3412] text-[#1C1917] dark:text-white'
-                : 'border-transparent'
-            }`}
-          >
-            Admin Console
-          </button>
+          {canAccessAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigate('admin')}
+              className={`hover:text-[#1C1917] dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 border-b ${
+                activeRoute === 'admin'
+                  ? 'border-[#9A3412] text-[#1C1917] dark:text-white'
+                  : 'border-transparent'
+              }`}
+            >
+              Admin Console
+            </button>
+          )}
         </nav>
 
         {/* Zone 3: Primary actions + top-right About book icon */}

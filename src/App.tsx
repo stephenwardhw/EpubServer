@@ -182,6 +182,8 @@ export default function App() {
     setRefreshSignal((s) => s + 1);
   };
 
+  const canAccessAdmin = Boolean(user?.role === 'admin' && (meta ? meta.vpnEligible : true));
+
   return (
     <div className="min-h-screen bg-[#FBF9F5] text-[#1C1917] dark:bg-[#121110] dark:text-[#F5F2EB] transition-colors">
       <TopBar
@@ -197,6 +199,7 @@ export default function App() {
         onSignOut={handleSignOut}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
+        canAccessAdmin={canAccessAdmin}
         user={user}
       />
 
