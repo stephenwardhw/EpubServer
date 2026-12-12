@@ -65,7 +65,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,woff,woff2,mjs}'],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           clientsClaim: true,
           skipWaiting: true,
@@ -141,6 +141,46 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 250,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url, request }) =>
+                request.method === 'GET' && url.pathname.startsWith('/src/assets/'),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'folio-assets-v1',
+                expiration: {
+                  maxEntries: 50,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url, request }) =>
+                request.method === 'GET' &&
+                url.origin === self.location.origin &&
+                !url.pathname.startsWith('/api/') &&
+                !url.pathname.startsWith('/opds') &&
+                !url.pathname.startsWith('/covers/') &&
+                (request.destination === 'script' ||
+                  request.destination === 'style' ||
+                  request.destination === 'worker' ||
+                  request.destination === 'font' ||
+                  request.destination === 'image'),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'folio-app-runtime-v1',
+                networkTimeoutSeconds: 2,
+                expiration: {
+                  maxEntries: 350,
+                  maxAgeSeconds: 60 * 60 * 24 * 14,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

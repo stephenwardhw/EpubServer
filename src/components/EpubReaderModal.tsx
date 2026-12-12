@@ -38,6 +38,7 @@ import {
   useReaderDisplaySettings,
   useScreenWakeLock,
 } from '../hooks/useReaderDisplaySettings';
+import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { countWordsInText, formatRemainingDuration, useReadingMetrics } from '../hooks/useReadingMetrics';
 import type { Book, DictionaryLookupResult } from '../types';
 
@@ -792,6 +793,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const lastStageMetricRef = useRef<{ width: number; height: number; spread: string } | null>(null);
   const isSignedInRef = useRef(isSignedIn);
   isSignedInRef.current = isSignedIn;
+  const isOnline = useOnlineStatus();
 
   const [loading, setLoading] = useState(true);
   const [downloadProgress, setDownloadProgress] = useState<{ loadedBytes: number; totalBytes: number } | null>(null);
@@ -3280,9 +3282,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
 
           <button
             type="button"
-            onClick={() => downloadBookFile(book)}
-            className="hidden sm:inline-flex p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-            title="Download EPUB"
+            disabled={!isOnline}
+            onClick={() => {
+              if (!isOnline) return;
+              downloadBookFile(book).catch((err) =>
+                setError(err instanceof Error ? err.message : 'Unable to download EPUB.')
+              );
+            }}
+            className="hidden sm:inline-flex p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title={isOnline ? 'Download EPUB' : 'Reconnect to download EPUB'}
           >
             <Download className="w-4 h-4" />
           </button>
@@ -3481,16 +3489,20 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             {error && (
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 gap-3 z-20">
                 <p className="text-sm text-red-600">{error}</p>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    downloadBookFile(book);
-                  }}
-                  className="px-4 py-2 text-xs font-medium bg-[#9A3412] text-white rounded-lg cursor-pointer"
-                >
-                  Download EPUB Instead
-                </button>
+                {isOnline && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      downloadBookFile(book).catch((err) =>
+                        setError(err instanceof Error ? err.message : 'Unable to download EPUB.')
+                      );
+                    }}
+                    className="px-4 py-2 text-xs font-medium bg-[#9A3412] text-white rounded-lg cursor-pointer"
+                  >
+                    Download EPUB Instead
+                  </button>
+                )}
               </div>
             )}
 
@@ -3641,7 +3653,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                   <span className="hidden sm:inline"> · {bookTimeLeftLabel} left in book</span>
                 </>
               )}
-              <span className="hidden md:inline">{isSignedIn ? ' · Saved' : ' · Sign in to save'}</span>
+              <span className="hidden md:inline">
+                {!isOnline
+                  ? isSignedIn
+                    ? ' · Saved offline'
+                    : ' · Saved locally'
+                  : isSignedIn
+                    ? ' · Saved'
+                    : ' · Sign in to save'}
+              </span>
             </span>
           </div>
         </div>

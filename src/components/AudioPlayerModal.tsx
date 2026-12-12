@@ -17,11 +17,14 @@ import {
   downloadBookFile,
   fetchAudioChapters,
   fetchAudioStreamUrl,
+  prefetchAudioBook,
   saveReadingProgress,
   setBookReadStatus,
 } from '../api';
+import { useOnlineStatus } from '../hooks/usePWAInstall';
 import {
-  cacheAudioStreamInBackground,
+  getOfflineAudioObjectUrl,
+  recordLastOpenedBookId,
   recordLocalReadingProgress,
   resolveEffectiveBookProgress,
 } from '../offlineCache';
@@ -51,12 +54,18 @@ const SPEED_OPTIONS = [0.8, 1, 1.25, 1.5, 1.75, 2] as const;
 
 export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgressUpdated }: AudioPlayerModalProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const bookRef = useRef(book);
+  bookRef.current = book;
   const initialRestoreAppliedRef = useRef(false);
   const pendingSeekOffsetRef = useRef<number | null>(null);
   const autoPlayNextRef = useRef(false);
   const lastSavedAtRef = useRef(0);
+  const blobObjectUrlRef = useRef<string | null>(null);
+  const blobFallbackAttemptedForSrcRef = useRef<string>('');
+  const isOnline = useOnlineStatus();
 
   const [streamUrl, setStreamUrl] = useState<string>('');
+  const [blobState, setBlobState] = useState<{ key: string; src: string }>({ key: '', src: '' });
   const [tracks, setTracks] = useState<AudioTrack[]>([]);
   const [activeTrackIndex, setActiveTrackIndex] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -84,9 +93,30 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
   const [sleepMinutes, setSleepMinutes] = useState<0 | 15 | 30 | 60>(0);
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0);
 
+  const replaceBlobSrc = useCallback((nextUrl: string, key = '') => {
+    if (blobObjectUrlRef.current && blobObjectUrlRef.current !== nextUrl) {
+      URL.revokeObjectURL(blobObjectUrlRef.current);
+    }
+    blobObjectUrlRef.current = nextUrl || null;
+    setBlobState({ key, src: nextUrl });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (blobObjectUrlRef.current) {
+        URL.revokeObjectURL(blobObjectUrlRef.current);
+        blobObjectUrlRef.current = null;
+      }
+    };
+  }, []);
+
   const isMultiTrack = tracks.length > 0;
   const activeTrack = isMultiTrack ? tracks[activeTrackIndex] || tracks[0] : null;
-  const activeSrc = isMultiTrack ? activeTrack?.streamUrl || '' : streamUrl;
+  const currentTrackKey = isMultiTrack
+    ? `${book.id}:track:${activeTrack?.index ?? activeTrackIndex}`
+    : `${book.id}:single`;
+  const networkSrc = isMultiTrack ? activeTrack?.streamUrl || '' : streamUrl;
+  const activeSrc = blobState.key === currentTrackKey && blobState.src ? blobState.src : networkSrc;
 
   const findTrackIndexForGlobalTime = useCallback((trackList: AudioTrack[], globalSec: number): number => {
     if (trackList.length === 0) return 0;
@@ -152,13 +182,18 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
     initialRestoreAppliedRef.current = false;
     pendingSeekOffsetRef.current = null;
     autoPlayNextRef.current = false;
+    blobFallbackAttemptedForSrcRef.current = '';
+    replaceBlobSrc('');
     setLoading(true);
     setError('');
     setTracks([]);
     setActiveTrackIndex(0);
+    recordLastOpenedBookId(book.id);
 
     Promise.all([
-      book.format === 'zip' ? Promise.resolve('') : fetchAudioStreamUrl(book.id),
+      book.format === 'zip'
+        ? Promise.resolve('')
+        : fetchAudioStreamUrl(book.id).catch(() => ''),
       fetchAudioChapters(book.id).catch(() => ({
         durationSeconds: book.durationSeconds || 0,
         isMultiTrack: false,
@@ -166,7 +201,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
         tracks: [],
       })),
     ])
-      .then(([url, chapterData]) => {
+      .then(async ([url, chapterData]) => {
         if (!active) return;
         const loadedTracks = chapterData.tracks || [];
         setStreamUrl(url);
@@ -179,12 +214,14 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           setDuration(resolvedDuration);
         }
 
-        const savedSec = Number(book.progress?.location || 0);
+        const effective = resolveEffectiveBookProgress(bookRef.current);
+        const savedSec = Number(effective?.location ?? bookRef.current.progress?.location ?? 0);
+        let initialTrackIdx = 0;
         if (loadedTracks.length > 0) {
           if (Number.isFinite(savedSec) && savedSec > 0 && (!resolvedDuration || savedSec < resolvedDuration - 2)) {
-            const idx = findTrackIndexForGlobalTime(loadedTracks, savedSec);
-            setActiveTrackIndex(idx);
-            pendingSeekOffsetRef.current = Math.max(0, savedSec - loadedTracks[idx].startSeconds);
+            initialTrackIdx = findTrackIndexForGlobalTime(loadedTracks, savedSec);
+            setActiveTrackIndex(initialTrackIdx);
+            pendingSeekOffsetRef.current = Math.max(0, savedSec - loadedTracks[initialTrackIdx].startSeconds);
             setCurrentTime(savedSec);
           } else {
             setActiveTrackIndex(0);
@@ -200,6 +237,23 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           pendingSeekOffsetRef.current = savedSec;
         }
 
+        const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+        if (offlineNow) {
+          const trackIdxToLoad =
+            loadedTracks.length > 0 ? loadedTracks[initialTrackIdx]?.index ?? initialTrackIdx : undefined;
+          const targetKey =
+            loadedTracks.length > 0 ? `${book.id}:track:${trackIdxToLoad}` : `${book.id}:single`;
+          const offlineBlob = await getOfflineAudioObjectUrl(book.id, trackIdxToLoad);
+          if (!active) return;
+          if (offlineBlob) {
+            replaceBlobSrc(offlineBlob.objectUrl, targetKey);
+          } else if (!url && loadedTracks.length === 0) {
+            setError('You are offline and this audiobook has not been cached for offline playback yet.');
+          }
+        } else if (book.format !== 'zip' && !url) {
+          setError('Unable to load audiobook stream.');
+        }
+
         setLoading(false);
       })
       .catch((err) => {
@@ -211,7 +265,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
     return () => {
       active = false;
     };
-  }, [book.id, book.format, book.durationSeconds, book.progress?.location, findTrackIndexForGlobalTime]);
+  }, [book.id, book.format, book.durationSeconds, findTrackIndexForGlobalTime, replaceBlobSrc]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -226,40 +280,45 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
     audio.muted = muted;
   }, [volume, muted, activeSrc]);
 
+  // Keep caching the current audiobook & tracks in background without aborting on track switches or modal close
   useEffect(() => {
-    if (loading || !activeSrc) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    const controller = new AbortController();
+    if (loading || !networkSrc || !isOnline) return;
+    void prefetchAudioBook(bookRef.current, {
+      priorityTrackIndex: activeTrack?.index ?? activeTrackIndex,
+      tracks: isMultiTrack ? tracks : undefined,
+      streamUrl: !isMultiTrack ? streamUrl : undefined,
+    });
+  }, [loading, networkSrc, isOnline, isMultiTrack, activeTrack, activeTrackIndex, tracks, streamUrl, book.id]);
 
-    void (async () => {
-      if (isMultiTrack && activeTrack) {
-        await cacheAudioStreamInBackground({
-          bookId: book.id,
-          url: activeTrack.streamUrl,
-          trackIndex: activeTrack.index,
-          signal: controller.signal,
-        });
-        const nextTrack = tracks[activeTrackIndex + 1];
-        if (nextTrack && !controller.signal.aborted) {
-          await cacheAudioStreamInBackground({
-            bookId: book.id,
-            url: nextTrack.streamUrl,
-            trackIndex: nextTrack.index,
-            signal: controller.signal,
-          });
+  // When offline on track switch (multi-track ZIP), resolve cached Blob URL directly for that track
+  useEffect(() => {
+    if (loading || isOnline) return;
+    if (blobState.key === currentTrackKey && blobState.src) return;
+    let active = true;
+
+    const trackIdx = isMultiTrack ? activeTrack?.index ?? activeTrackIndex : undefined;
+    void getOfflineAudioObjectUrl(book.id, trackIdx).then((hit) => {
+      if (!active) return;
+      if (hit) {
+        const audio = audioRef.current;
+        if (audio && audio.currentTime > 0 && pendingSeekOffsetRef.current === null && !isMultiTrack) {
+          pendingSeekOffsetRef.current = audio.currentTime;
         }
-      } else if (!isMultiTrack && streamUrl) {
-        await cacheAudioStreamInBackground({
-          bookId: book.id,
-          url: streamUrl,
-          maxBytes: 150 * 1024 * 1024,
-          signal: controller.signal,
-        });
+        setError('');
+        replaceBlobSrc(hit.objectUrl, currentTrackKey);
+      } else {
+        setError(
+          isMultiTrack
+            ? `You are offline and Track ${activeTrackIndex + 1} has not been cached for offline playback yet.`
+            : 'You are offline and this audiobook has not been cached for offline playback yet.'
+        );
       }
-    })();
+    });
 
-    return () => controller.abort();
-  }, [loading, activeSrc, isMultiTrack, activeTrack, tracks, activeTrackIndex, streamUrl, book.id]);
+    return () => {
+      active = false;
+    };
+  }, [loading, isOnline, isMultiTrack, activeTrack?.index, activeTrackIndex, book.id, currentTrackKey, blobState.key, blobState.src, replaceBlobSrc]);
 
   useEffect(() => {
     if (sleepMinutes === 0) {
@@ -460,7 +519,15 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           </button>
           <button
             type="button"
-            onClick={() => downloadBookFile(book).catch((err) => setError(err instanceof Error ? err.message : 'Download failed'))}
+            onClick={() => {
+              if (!isOnline) {
+                setError('You are currently offline. Reconnect to download the audiobook file.');
+                return;
+              }
+              downloadBookFile(book).catch((err) =>
+                setError(err instanceof Error ? err.message : 'Download failed')
+              );
+            }}
             title="Download Audiobook"
             className="p-2 rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
           >
@@ -785,9 +852,34 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
           persistProgress(dur, dur, true);
         }}
         onError={() => {
-          if (activeSrc) {
-            setError('Your browser could not decode this audio stream format directly. Try downloading the file.');
+          if (!activeSrc) return;
+          if (!activeSrc.startsWith('blob:') && blobFallbackAttemptedForSrcRef.current !== activeSrc) {
+            blobFallbackAttemptedForSrcRef.current = activeSrc;
+            const el = audioRef.current;
+            const resumeOffset = el && Number.isFinite(el.currentTime) ? el.currentTime : 0;
+            const wasPlaying = isPlaying;
+            const trackIdx = isMultiTrack ? activeTrack?.index ?? activeTrackIndex : undefined;
+            void getOfflineAudioObjectUrl(book.id, trackIdx).then((hit) => {
+              if (hit) {
+                pendingSeekOffsetRef.current = resumeOffset;
+                autoPlayNextRef.current = wasPlaying;
+                setError('');
+                replaceBlobSrc(hit.objectUrl, currentTrackKey);
+                return;
+              }
+              setError(
+                typeof navigator !== 'undefined' && !navigator.onLine
+                  ? 'You appear to be offline and this audio section is not cached yet. Reconnect to continue listening.'
+                  : 'Your browser could not decode this audio stream format directly. Try downloading the file.'
+              );
+            });
+            return;
           }
+          setError(
+            typeof navigator !== 'undefined' && !navigator.onLine
+              ? 'You appear to be offline and this audio section is not cached yet. Reconnect to continue listening.'
+              : 'Your browser could not decode this audio stream format directly. Try downloading the file.'
+          );
         }}
       />
     </div>

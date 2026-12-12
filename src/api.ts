@@ -1,17 +1,29 @@
 import {
+  API_CACHE_NAME,
   applyPendingOfflineProgressToBooks,
   cacheCurrentBookExplicitly,
   canonicalContentUrl,
   clearLocalReadingProgress,
+  clearOfflineAuthStatus,
   clearQueuedOfflineProgress,
   fetchBookBinaryWithCache,
+  filterOfflineCatalog,
   getCachedBookContentResponse,
-  prefetchEpubBookInBackground,
+  prefetchAudioBookInBackground,
+  prefetchBookMediaInBackground,
   queueOfflineProgress,
+  readOfflineAudioChapters,
+  readOfflineAuthStatus,
+  readOfflineCatalog,
+  readOfflineMeta,
   readPendingProgressMap,
   recordLocalBookReadStatus,
   recordLocalReadingProgress,
-  scheduleCurrentEpubPrefetch,
+  saveOfflineAudioChapters,
+  saveOfflineAuthStatus,
+  saveOfflineCatalog,
+  saveOfflineMeta,
+  scheduleCurrentMediaPrefetch,
 } from './offlineCache';
 import {
   AUDIOBOOK_FORMATS,
@@ -76,7 +88,19 @@ async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T>
 }
 
 export async function fetchServerMeta(): Promise<ServerMeta> {
-  return apiRequest<ServerMeta>('/api/meta', { cache: 'no-store' });
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const cached = readOfflineMeta();
+    if (cached) return cached;
+  }
+  try {
+    const meta = await apiRequest<ServerMeta>('/api/meta', { cache: 'no-store' });
+    saveOfflineMeta(meta);
+    return meta;
+  } catch (err) {
+    const cached = readOfflineMeta();
+    if (cached) return cached;
+    throw err;
+  }
 }
 
 export async function fetchAuthStatus(): Promise<{
@@ -86,7 +110,25 @@ export async function fetchAuthStatus(): Promise<{
   smtpConfigured: boolean;
   user: User | null;
 }> {
-  return apiRequest('/api/auth/status');
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const cached = readOfflineAuthStatus();
+    if (cached) return cached;
+  }
+  try {
+    const status = await apiRequest<{
+      hasAdmin: boolean;
+      publicCatalogOpen: boolean;
+      privateServer: boolean;
+      smtpConfigured: boolean;
+      user: User | null;
+    }>('/api/auth/status');
+    saveOfflineAuthStatus(status);
+    return status;
+  } catch (err) {
+    const cached = readOfflineAuthStatus();
+    if (cached) return cached;
+    throw err;
+  }
 }
 
 export async function setupInitialAdmin(input: {
@@ -168,6 +210,7 @@ export async function loginAccount(input: {
 
 export async function logoutAccount(): Promise<void> {
   setAuthToken(null);
+  clearOfflineAuthStatus();
   try {
     await apiRequest('/api/auth/logout', { method: 'POST' });
   } catch {
@@ -185,6 +228,20 @@ export async function fetchBooks(filters: {
   books: Book[];
   facets: { genres: FacetItem[]; authors: FacetItem[]; series: FacetItem[] };
 }> {
+  const isUnfiltered =
+    !filters.q &&
+    (!filters.genre || filters.genre === 'all') &&
+    (!filters.author || filters.author === 'all') &&
+    (!filters.series || filters.series === 'all') &&
+    (!filters.format || filters.format === 'all');
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const cached = readOfflineCatalog();
+    if (cached) {
+      return filterOfflineCatalog(cached, filters);
+    }
+  }
+
   const params = new URLSearchParams();
   if (filters.q) params.set('q', filters.q);
   if (filters.genre && filters.genre !== 'all') params.set('genre', filters.genre);
@@ -192,14 +249,30 @@ export async function fetchBooks(filters: {
   if (filters.series && filters.series !== 'all') params.set('series', filters.series);
   if (filters.format && filters.format !== 'all') params.set('format', filters.format);
   const qs = params.toString();
-  const data = await apiRequest<{
-    books: Book[];
-    facets: { genres: FacetItem[]; authors: FacetItem[]; series: FacetItem[] };
-  }>(`/api/books${qs ? `?${qs}` : ''}`);
-  return {
-    ...data,
-    books: applyPendingOfflineProgressToBooks(data.books),
-  };
+
+  try {
+    const data = await apiRequest<{
+      books: Book[];
+      facets: { genres: FacetItem[]; authors: FacetItem[]; series: FacetItem[] };
+    }>(`/api/books${qs ? `?${qs}` : ''}`);
+    if (isUnfiltered) {
+      saveOfflineCatalog(data);
+    }
+    return {
+      ...data,
+      books: applyPendingOfflineProgressToBooks(data.books),
+    };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 401 || status === 403) {
+      throw err;
+    }
+    const cached = readOfflineCatalog();
+    if (cached) {
+      return filterOfflineCatalog(cached, filters);
+    }
+    throw err;
+  }
 }
 
 async function parseBinaryError(resp: Response, fallback: string): Promise<Error & { status?: number }> {
@@ -230,15 +303,40 @@ export async function fetchBookBinary(
   });
 }
 
+export function prefetchBookMedia(book: Book | null | undefined, priority: 'front' | 'back' = 'front'): void {
+  prefetchBookMediaInBackground(book, authToken, { priority });
+}
+
 export function prefetchEpubBook(book: Book | null | undefined, priority: 'front' | 'back' = 'front'): void {
-  prefetchEpubBookInBackground(book, authToken, { priority });
+  prefetchBookMediaInBackground(book, authToken, { priority });
+}
+
+export function prefetchCurrentMedia(continueReadingBooks: Book[], allBooks: Book[]): void {
+  scheduleCurrentMediaPrefetch(continueReadingBooks, allBooks, authToken);
 }
 
 export function prefetchCurrentEpubs(continueReadingBooks: Book[], allBooks: Book[]): void {
-  scheduleCurrentEpubPrefetch(continueReadingBooks, allBooks, authToken);
+  scheduleCurrentMediaPrefetch(continueReadingBooks, allBooks, authToken);
+}
+
+export function prefetchAudioBook(
+  book: Pick<Book, 'id' | 'format' | 'fileSize'>,
+  opts?: {
+    priorityTrackIndex?: number;
+    tracks?: AudioTrack[];
+    streamUrl?: string;
+  }
+): Promise<boolean> {
+  return prefetchAudioBookInBackground(book, authToken, opts);
 }
 
 export async function fetchAudioStreamUrl(bookId: number): Promise<string> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const cached = await getCachedBookContentResponse(bookId);
+    if (cached) {
+      return canonicalContentUrl(bookId);
+    }
+  }
   try {
     const res = await apiRequest<{ url: string }>(`/api/books/${bookId}/stream-ticket`);
     return res.url;
@@ -259,7 +357,38 @@ export async function fetchAudioChapters(
   chapters: AudioChapter[];
   tracks?: AudioTrack[];
 }> {
-  return apiRequest(`/api/books/${bookId}/chapters`);
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const localSnapshot = readOfflineAudioChapters(bookId);
+    if (localSnapshot) return localSnapshot;
+  }
+  try {
+    const data = await apiRequest<{
+      durationSeconds: number;
+      isMultiTrack?: boolean;
+      chapters: AudioChapter[];
+      tracks?: AudioTrack[];
+    }>(`/api/books/${bookId}/chapters`);
+    saveOfflineAudioChapters(bookId, data);
+    if (typeof caches !== 'undefined') {
+      void caches
+        .open(API_CACHE_NAME)
+        .then((cache) =>
+          cache.put(
+            `/api/books/${bookId}/chapters`,
+            new Response(JSON.stringify(data), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          )
+        )
+        .catch(() => {});
+    }
+    return data;
+  } catch (err) {
+    const localSnapshot = readOfflineAudioChapters(bookId);
+    if (localSnapshot) return localSnapshot;
+    throw err;
+  }
 }
 
 export async function lookupDictionaryWord(word: string): Promise<DictionaryLookupResult> {

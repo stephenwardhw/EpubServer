@@ -19,7 +19,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadBookFile, fetchBookBinary, saveReadingProgress, setBookReadStatus } from '../api';
-import { recordLocalReadingProgress, resolveEffectiveBookProgress } from '../offlineCache';
+import { useOnlineStatus } from '../hooks/usePWAInstall';
+import { recordLastOpenedBookId, recordLocalReadingProgress, resolveEffectiveBookProgress } from '../offlineCache';
 import {
   BRIGHTNESS_PRESETS,
   MAX_READER_BRIGHTNESS,
@@ -52,6 +53,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const suppressClickUntilRef = useRef<number>(0);
   const isSignedInRef = useRef(isSignedIn);
   isSignedInRef.current = isSignedIn;
+  const isOnline = useOnlineStatus();
 
   const initialResolvedProgress = resolveEffectiveBookProgress(book);
   const initialPage = Math.max(1, Number(initialResolvedProgress?.location || 1) || 1);
@@ -205,8 +207,9 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
       pageWordsRef.current.clear();
       prevPageSpanRef.current = null;
       setAvgWordsPerPage(260);
+      recordLastOpenedBookId(book.id);
       try {
-        const buffer = await fetchBookBinary(book.id);
+        const buffer = await fetchBookBinary(book.id, { expectedFileSize: book.fileSize });
         loadingTask = pdfjsLib.getDocument({ data: buffer });
         const doc = await loadingTask.promise;
         if (!active) {
@@ -527,9 +530,15 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
 
           <button
             type="button"
-            onClick={() => downloadBookFile(book)}
-            className="hidden sm:inline-flex p-2 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
-            title="Download PDF"
+            disabled={!isOnline}
+            onClick={() => {
+              if (!isOnline) return;
+              downloadBookFile(book).catch((err) =>
+                setError(err instanceof Error ? err.message : 'Unable to download PDF.')
+              );
+            }}
+            className="hidden sm:inline-flex p-2 rounded-lg hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title={isOnline ? 'Download PDF' : 'Reconnect to download PDF'}
           >
             <Download className="w-4 h-4" />
           </button>
@@ -671,16 +680,20 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
         ) : error ? (
           <div className="my-auto text-center space-y-3">
             <p className="text-sm text-red-400">{error}</p>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                downloadBookFile(book);
-              }}
-              className="px-4 py-2 text-xs font-medium bg-[#9A3412] text-white rounded-lg cursor-pointer"
-            >
-              Download PDF Instead
-            </button>
+            {isOnline && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  downloadBookFile(book).catch((err) =>
+                    setError(err instanceof Error ? err.message : 'Unable to download PDF.')
+                  );
+                }}
+                className="px-4 py-2 text-xs font-medium bg-[#9A3412] text-white rounded-lg cursor-pointer"
+              >
+                Download PDF Instead
+              </button>
+            )}
           </div>
         ) : (
           <div
@@ -815,7 +828,15 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
               ? `Pages ${leftPageNum}–${rightPageNum} of ${totalPages || 1}`
               : `Page ${leftPageNum} of ${totalPages || 1}`}{' '}
             · {progressPct}%{bookTimeLeftLabel ? ` · ${bookTimeLeftLabel} left in book` : ''}
-            <span className="hidden md:inline">{isSignedIn ? ' · Saved' : ' · Sign in to save'}</span>
+            <span className="hidden md:inline">
+              {!isOnline
+                ? isSignedIn
+                  ? ' · Saved offline'
+                  : ' · Saved locally'
+                : isSignedIn
+                  ? ' · Saved'
+                  : ' · Sign in to save'}
+            </span>
           </span>
         </span>
 

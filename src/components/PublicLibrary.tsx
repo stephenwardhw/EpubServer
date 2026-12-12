@@ -20,8 +20,8 @@ import {
   clearReadingProgress,
   downloadBookFile,
   fetchBooks,
-  prefetchCurrentEpubs,
-  prefetchEpubBook,
+  prefetchBookMedia,
+  prefetchCurrentMedia,
   setBookReadStatus,
 } from '../api';
 import { useOfflineBookIds, useOnlineStatus } from '../hooks/usePWAInstall';
@@ -246,6 +246,10 @@ export function PublicLibrary({
   }, [totalPages, safePage]);
 
   const handleDownload = async (book: Book) => {
+    if (!isOnline) {
+      setError('You are currently offline. Reconnect to download book files to your device.');
+      return;
+    }
     if (requiresReaderAuthForDownload) {
       setSelectedBook(null);
       onOpenAuth('Sign in with a Reader account to download books outside the local VPN.');
@@ -348,19 +352,19 @@ export function PublicLibrary({
     return latestInProgressBooks.slice(0, 4);
   }, [latestInProgressBooks, user]);
 
-  // Background-download current EPUBs (Continue Reading & last-opened) so opening the reader is instant on slow networks
+  // Background-download active reading/listening items (EPUB, PDF, Audiobook) so opening or disconnecting is seamless
   useEffect(() => {
     if (loading || authRequiredError || requiresReaderAuthForDownload || books.length === 0) return;
     const priorityBooks = lastReadingBook
       ? [lastReadingBook, ...continueReadingBooks.filter((b) => b.id !== lastReadingBook.id)]
       : continueReadingBooks;
-    prefetchCurrentEpubs(priorityBooks, books);
+    prefetchCurrentMedia(priorityBooks, books);
   }, [books, continueReadingBooks, lastReadingBook, loading, authRequiredError, requiresReaderAuthForDownload]);
 
-  // Background-download the EPUB being inspected in the detail dialog while the reader glances at metadata
+  // Background-download the volume being inspected in the detail dialog while the reader glances at metadata
   useEffect(() => {
-    if (!selectedBook || selectedBook.format !== 'epub' || requiresReaderAuthForDownload) return;
-    prefetchEpubBook(selectedBook, 'front');
+    if (!selectedBook || requiresReaderAuthForDownload) return;
+    prefetchBookMedia(selectedBook, 'front');
   }, [selectedBook, requiresReaderAuthForDownload]);
 
   return (
@@ -393,13 +397,13 @@ export function PublicLibrary({
                   type="button"
                   onClick={() => onReadBook(lastReadingBook)}
                   onMouseEnter={() => {
-                    if (!requiresReaderAuthForDownload && lastReadingBook.format === 'epub') {
-                      prefetchEpubBook(lastReadingBook, 'front');
+                    if (!requiresReaderAuthForDownload) {
+                      prefetchBookMedia(lastReadingBook, 'front');
                     }
                   }}
                   onFocus={() => {
-                    if (!requiresReaderAuthForDownload && lastReadingBook.format === 'epub') {
-                      prefetchEpubBook(lastReadingBook, 'front');
+                    if (!requiresReaderAuthForDownload) {
+                      prefetchBookMedia(lastReadingBook, 'front');
                     }
                   }}
                   title={`Continue "${lastReadingBook.title}" (${Math.max(0, Math.min(100, lastReadingBook.progress?.percentage ?? 0))}%)`}
@@ -535,13 +539,13 @@ export function PublicLibrary({
                             type="button"
                             onClick={() => onReadBook(book)}
                             onMouseEnter={() => {
-                              if (!requiresReaderAuthForDownload && book.format === 'epub') {
-                                prefetchEpubBook(book, 'front');
+                              if (!requiresReaderAuthForDownload) {
+                                prefetchBookMedia(book, 'front');
                               }
                             }}
                             onFocus={() => {
-                              if (!requiresReaderAuthForDownload && book.format === 'epub') {
-                                prefetchEpubBook(book, 'front');
+                              if (!requiresReaderAuthForDownload) {
+                                prefetchBookMedia(book, 'front');
                               }
                             }}
                             className="text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1.5 cursor-pointer"
@@ -1168,13 +1172,13 @@ export function PublicLibrary({
                       type="button"
                       onClick={() => onReadBook(book)}
                       onMouseEnter={() => {
-                        if (!requiresReaderAuthForDownload && book.format === 'epub') {
-                          prefetchEpubBook(book, 'front');
+                        if (!requiresReaderAuthForDownload) {
+                          prefetchBookMedia(book, 'front');
                         }
                       }}
                       onFocus={() => {
-                        if (!requiresReaderAuthForDownload && book.format === 'epub') {
-                          prefetchEpubBook(book, 'front');
+                        if (!requiresReaderAuthForDownload) {
+                          prefetchBookMedia(book, 'front');
                         }
                       }}
                       className="text-[11px] sm:text-xs font-medium text-[#9A3412] hover:text-[#7C2D12] inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer py-1 whitespace-nowrap min-w-0 truncate"

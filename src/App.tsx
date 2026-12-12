@@ -12,7 +12,7 @@ import { PdfReaderModal } from './components/PdfReaderModal';
 import { PublicLibrary } from './components/PublicLibrary';
 import { TopBar } from './components/TopBar';
 import { isAudiobookFormat, type Book, type ServerMeta, type User } from './types';
-import { resolveEffectiveBookProgress, setLocalProgressUserId } from './offlineCache';
+import { isBookAvailableOffline, resolveEffectiveBookProgress, setLocalProgressUserId } from './offlineCache';
 import { resolveSiteText } from './siteText';
 
 function readInitialRoute(): 'library' | 'admin' {
@@ -251,15 +251,22 @@ export default function App() {
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
           onReadBook={(book) => {
-            if (meta && !meta.inLocalVpn && !user) {
-              openAuthModal(
-                hasAdmin ? 'login' : 'setup-admin',
-                'Sign in with a Reader account to download or read books outside the local VPN.'
-              );
-              return;
-            }
-            const latestProgress = resolveEffectiveBookProgress(book);
-            setActiveBook(latestProgress ? { ...book, progress: latestProgress } : book);
+            void (async () => {
+              const latestProgress = resolveEffectiveBookProgress(book);
+              const resolvedBook = latestProgress ? { ...book, progress: latestProgress } : book;
+              if (meta && !meta.inLocalVpn && !user) {
+                const offlineReady =
+                  typeof navigator !== 'undefined' && !navigator.onLine && (await isBookAvailableOffline(book.id));
+                if (!offlineReady) {
+                  openAuthModal(
+                    hasAdmin ? 'login' : 'setup-admin',
+                    'Sign in with a Reader account to download or read books outside the local VPN.'
+                  );
+                  return;
+                }
+              }
+              setActiveBook(resolvedBook);
+            })();
           }}
           onOpenOpds={() => setShowOpdsModal(true)}
           onOpenAuth={(reason) => openAuthModal(hasAdmin ? 'login' : 'setup-admin', reason)}
