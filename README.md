@@ -221,3 +221,9 @@ When placing Bookshelf behind a reverse proxy for HTTPS:
 1. Keep `TRUST_PROXY="true"` and set `APP_URL="https://books.example.com"` in `.env`.
 2. Forward real client IP headers (`X-Forwarded-For`, `X-Forwarded-Proto`) so `ADMIN_VPN_STRICT` and download access checks evaluate the client's IP rather than `127.0.0.1`.
 3. Increase the proxy upload body limit (e.g., `client_max_body_size 2G;` in Nginx) if you upload large audiobooks or `.zip` bundles through the Admin Console (Express/Multer supports up to `2 GB` per upload).
+
+---
+
+## License
+
+Bookshelf is licensed under the **GNU General Public License (GPL)**. See the [GNU General Public License](https://www.gnu.org/licenses/gpl-3.0.html) for full license terms and conditions.
