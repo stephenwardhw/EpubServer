@@ -8,6 +8,7 @@ import {
   CopyCheck,
   Database,
   Download,
+  FileText,
   FolderSync,
   Globe,
   HardDrive,
@@ -51,6 +52,7 @@ import {
   reorderSeriesBooks,
   runInboxScan,
   saveAdminSettings,
+  saveAdminSiteText,
   searchInternetBooks,
   sendSmtpTestEmail,
   startWatcher,
@@ -59,11 +61,13 @@ import {
   updateAdminUser,
   uploadBookFile,
 } from '../api';
+import { DEFAULT_SITE_TEXT, resolveSiteText } from '../siteText';
 import type {
   AdminOverview,
   Book,
   DuplicateGroup,
   InternetBookResult,
+  SiteTextConfig,
   User,
   UserRole,
   WatcherStatus,
@@ -90,6 +94,7 @@ type AdminSection =
   | 'internet'
   | 'scanner'
   | 'users'
+  | 'text'
   | 'security';
 
 type CatalogueSortKey = 'title' | 'author' | 'series' | 'genre' | 'format' | 'addedAt' | 'fileSize';
@@ -269,6 +274,10 @@ export function AdminConsole({
   const [smtpTestTo, setSmtpTestTo] = useState('');
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
 
+  // Editable public page & modal copy
+  const [siteTextForm, setSiteTextForm] = useState<SiteTextConfig>(() => resolveSiteText());
+  const [savingSiteText, setSavingSiteText] = useState(false);
+
   const loadDuplicates = useCallback(async () => {
     if (!user || user.role !== 'admin') return;
     setDupLoading(true);
@@ -312,6 +321,7 @@ export function AdminConsole({
         publicCatalogOpen: ov.publicCatalogOpen,
         privateServer: Boolean(ov.privateServer),
       });
+      setSiteTextForm(resolveSiteText(ov.siteText));
       setSmtpTestTo((prev) => prev || user.email || '');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load admin console.');
@@ -955,6 +965,34 @@ export function AdminConsole({
     }
   };
 
+  const handleSaveSiteText = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingSiteText(true);
+    setError('');
+    try {
+      const res = await saveAdminSiteText(siteTextForm);
+      setSiteTextForm(resolveSiteText(res.siteText));
+      setOverview((prev) => (prev ? { ...prev, siteText: res.siteText } : prev));
+      showNotice('Saved page text. Public pages and dialogs updated.');
+      onCatalogChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save page text');
+    } finally {
+      setSavingSiteText(false);
+    }
+  };
+
+  const handleResetSiteTextKeys = (keys: Array<keyof SiteTextConfig>, label: string) => {
+    setSiteTextForm((prev) => {
+      const next = { ...prev };
+      for (const key of keys) {
+        next[key] = DEFAULT_SITE_TEXT[key];
+      }
+      return next;
+    });
+    showNotice(`Restored default ${label} copy in editor — click Save Page Text to publish.`);
+  };
+
   const handleSendTestEmail = async (e: FormEvent) => {
     e.preventDefault();
     if (!smtpTestTo.trim()) return;
@@ -1043,6 +1081,7 @@ export function AdminConsole({
     { id: 'internet', label: 'Acquire Free Books', icon: Globe },
     { id: 'scanner', label: 'Watch Folder', icon: FolderSync },
     { id: 'users', label: 'Users & Roles', icon: Users },
+    { id: 'text', label: 'Page Text', icon: FileText },
     { id: 'security', label: 'VPN & Database', icon: Shield },
   ];
 
@@ -2916,6 +2955,518 @@ export function AdminConsole({
               )}
             </div>
           </div>
+        )}
+
+        {/* Section 8b: Editable Page Text */}
+        {section === 'text' && (
+          <form onSubmit={handleSaveSiteText} className="space-y-6">
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold">Customize Public Page &amp; Dialog Copy</h2>
+                <p className="text-xs text-stone-500 dark:text-stone-400">
+                  Edit the static headings, descriptions, navigation labels, and setup instructions shown across your
+                  public shelf and modals.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleResetSiteTextKeys(Object.keys(DEFAULT_SITE_TEXT) as Array<keyof SiteTextConfig>, 'all')
+                  }
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset All to Defaults
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSiteText}
+                  className="px-5 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 cursor-pointer"
+                >
+                  {savingSiteText ? 'Saving...' : 'Save Page Text'}
+                </button>
+              </div>
+            </div>
+
+            {/* Brand, Navigation & Footer */}
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold">Brand, Navigation &amp; Footer</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleResetSiteTextKeys(
+                      [
+                        'siteName',
+                        'tagline',
+                        'navCatalogueLabel',
+                        'navGenresLabel',
+                        'navOpdsLabel',
+                        'footerOpdsLabel',
+                        'footerNote',
+                      ],
+                      'brand & navigation'
+                    )
+                  }
+                  className="text-xs text-stone-500 hover:text-[#9A3412] cursor-pointer"
+                >
+                  Reset section
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">Site Name (Header, Title &amp; Footer)</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={60}
+                    value={siteTextForm.siteName}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, siteName: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Tagline / Hero Kicker (leave blank to hide)</label>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={siteTextForm.tagline}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, tagline: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">Catalogue Link Label</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={siteTextForm.navCatalogueLabel}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, navCatalogueLabel: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Genres Link Label</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={siteTextForm.navGenresLabel}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, navGenresLabel: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">eReader Sync Link Label</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={siteTextForm.navOpdsLabel}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, navOpdsLabel: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">Footer OPDS Link Label</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={60}
+                    value={siteTextForm.footerOpdsLabel}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, footerOpdsLabel: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Optional Footer Note</label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    placeholder="e.g., Family & Private Reading Archive"
+                    value={siteTextForm.footerNote}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, footerNote: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Home Hero & Shelf */}
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold">Home Hero &amp; Reading Shelf</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleResetSiteTextKeys(
+                      ['heroTitle', 'heroSubtitle', 'heroOpdsButtonLabel', 'continueReadingHeading', 'searchPlaceholder'],
+                      'home hero & shelf'
+                    )
+                  }
+                  className="text-xs text-stone-500 hover:text-[#9A3412] cursor-pointer"
+                >
+                  Reset section
+                </button>
+              </div>
+
+              <div className="space-y-4 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">Hero Headline</label>
+                  <input
+                    type="text"
+                    maxLength={220}
+                    value={siteTextForm.heroTitle}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, heroTitle: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Hero Subtitle / Intro Paragraph</label>
+                  <textarea
+                    rows={3}
+                    maxLength={600}
+                    value={siteTextForm.heroSubtitle}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, heroSubtitle: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block font-medium mb-1">Hero OPDS Button Label</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={60}
+                      value={siteTextForm.heroOpdsButtonLabel}
+                      onChange={(e) => setSiteTextForm({ ...siteTextForm, heroOpdsButtonLabel: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Continue Reading Section Heading</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={siteTextForm.continueReadingHeading}
+                      onChange={(e) => setSiteTextForm({ ...siteTextForm, continueReadingHeading: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Search Box Placeholder</label>
+                    <input
+                      type="text"
+                      maxLength={140}
+                      value={siteTextForm.searchPlaceholder}
+                      onChange={(e) => setSiteTextForm({ ...siteTextForm, searchPlaceholder: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Notices, Empty States & Fallbacks */}
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold">Notices, Empty States &amp; Default Book Copy</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleResetSiteTextKeys(
+                      [
+                        'privateLibraryHeading',
+                        'privateLibraryMessage',
+                        'emptySearchHeading',
+                        'emptySearchMessage',
+                        'emptySeriesHeading',
+                        'emptySeriesMessage',
+                        'bookDefaultDescription',
+                      ],
+                      'notices & empty states'
+                    )
+                  }
+                  className="text-xs text-stone-500 hover:text-[#9A3412] cursor-pointer"
+                >
+                  Reset section
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">Private Library Heading</label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={siteTextForm.privateLibraryHeading}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, privateLibraryHeading: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Private Library Message</label>
+                  <input
+                    type="text"
+                    maxLength={400}
+                    value={siteTextForm.privateLibraryMessage}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, privateLibraryMessage: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Empty Search Heading</label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={siteTextForm.emptySearchHeading}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, emptySearchHeading: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Empty Search Message</label>
+                  <input
+                    type="text"
+                    maxLength={400}
+                    value={siteTextForm.emptySearchMessage}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, emptySearchMessage: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Empty Series Heading</label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={siteTextForm.emptySeriesHeading}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, emptySeriesHeading: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Empty Series Message</label>
+                  <input
+                    type="text"
+                    maxLength={400}
+                    value={siteTextForm.emptySeriesMessage}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, emptySeriesMessage: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block font-medium mb-1">Default Book Description (when metadata has none)</label>
+                  <input
+                    type="text"
+                    maxLength={400}
+                    value={siteTextForm.bookDefaultDescription}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, bookDefaultDescription: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* About Dialog */}
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold">About Dialog</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleResetSiteTextKeys(
+                      [
+                        'aboutModalTitle',
+                        'aboutFormatsValue',
+                        'aboutReaderTitle',
+                        'aboutReaderText',
+                        'aboutAudioTitle',
+                        'aboutAudioText',
+                        'aboutOpdsTitle',
+                        'aboutOpdsText',
+                      ],
+                      'About dialog'
+                    )
+                  }
+                  className="text-xs text-stone-500 hover:text-[#9A3412] cursor-pointer"
+                >
+                  Reset section
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">Dialog Title &amp; Menu Label</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={siteTextForm.aboutModalTitle}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, aboutModalTitle: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Supported Formats Summary</label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={siteTextForm.aboutFormatsValue}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, aboutFormatsValue: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-medium mb-1">Feature 1 Heading</label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={siteTextForm.aboutReaderTitle}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, aboutReaderTitle: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Feature 1 Description</label>
+                  <input
+                    type="text"
+                    maxLength={600}
+                    value={siteTextForm.aboutReaderText}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, aboutReaderText: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-medium mb-1">Feature 2 Heading</label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={siteTextForm.aboutAudioTitle}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, aboutAudioTitle: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Feature 2 Description</label>
+                  <input
+                    type="text"
+                    maxLength={600}
+                    value={siteTextForm.aboutAudioText}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, aboutAudioText: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-medium mb-1">Feature 3 Heading</label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={siteTextForm.aboutOpdsTitle}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, aboutOpdsTitle: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Feature 3 Description</label>
+                  <input
+                    type="text"
+                    maxLength={600}
+                    value={siteTextForm.aboutOpdsText}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, aboutOpdsText: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* eReader Sync (OPDS) Dialog */}
+            <div className="bg-white dark:bg-[#1A1816] border border-stone-200 dark:border-stone-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold">eReader Sync (OPDS) Dialog</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleResetSiteTextKeys(
+                      ['opdsModalTitle', 'opdsIntroText', 'opdsStepsHeading', 'opdsStepsText'],
+                      'OPDS dialog'
+                    )
+                  }
+                  className="text-xs text-stone-500 hover:text-[#9A3412] cursor-pointer"
+                >
+                  Reset section
+                </button>
+              </div>
+
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block font-medium mb-1">Dialog Title</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={siteTextForm.opdsModalTitle}
+                      onChange={(e) => setSiteTextForm({ ...siteTextForm, opdsModalTitle: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Setup Steps Heading</label>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={siteTextForm.opdsStepsHeading}
+                      onChange={(e) => setSiteTextForm({ ...siteTextForm, opdsStepsHeading: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Intro Paragraph</label>
+                  <textarea
+                    rows={2}
+                    maxLength={600}
+                    value={siteTextForm.opdsIntroText}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, opdsIntroText: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Setup Instructions (one step per line)</label>
+                  <textarea
+                    rows={5}
+                    maxLength={2000}
+                    value={siteTextForm.opdsStepsText}
+                    onChange={(e) => setSiteTextForm({ ...siteTextForm, opdsStepsText: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 leading-relaxed"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingSiteText}
+                  className="px-5 py-2 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 cursor-pointer"
+                >
+                  {savingSiteText ? 'Saving...' : 'Save Page Text'}
+                </button>
+              </div>
+            </div>
+          </form>
         )}
       </main>
 

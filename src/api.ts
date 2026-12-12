@@ -25,6 +25,7 @@ import {
   type InternetBookResult,
   type ScanLog,
   type ServerMeta,
+  type SiteTextConfig,
   type User,
   type UserRole,
   type WatcherStatus,
@@ -643,5 +644,14 @@ export async function saveAdminSettings(settings: {
   await apiRequest('/api/admin/settings', {
     method: 'POST',
     body: JSON.stringify(settings),
+  });
+}
+
+export async function saveAdminSiteText(
+  siteText: Partial<SiteTextConfig>
+): Promise<{ ok: boolean; siteText: SiteTextConfig }> {
+  return apiRequest('/api/admin/site-text', {
+    method: 'PUT',
+    body: JSON.stringify({ siteText }),
   });
 }

@@ -31,13 +31,15 @@ import {
   parseProgressTimestampMs,
   resolveEffectiveBookProgress,
 } from '../offlineCache';
-import { isAudiobookFormat, type Book, type FacetItem, type ServerMeta, type User } from '../types';
+import { isAudiobookFormat, type Book, type FacetItem, type ServerMeta, type SiteTextConfig, type User } from '../types';
+import { resolveSiteText } from '../siteText';
 import { BookCover } from './BookCover';
 
 type PageSizeOption = 10 | 25 | 50 | 100 | 'all';
 
 interface PublicLibraryProps {
   meta: ServerMeta | null;
+  siteText?: SiteTextConfig;
   user: User | null;
   darkMode: boolean;
   onToggleDarkMode: () => void;
@@ -66,6 +68,7 @@ function formatDuration(seconds: number): string {
 
 export function PublicLibrary({
   meta,
+  siteText: siteTextProp,
   user,
   darkMode,
   onToggleDarkMode,
@@ -74,6 +77,7 @@ export function PublicLibrary({
   onOpenAuth,
   refreshSignal,
 }: PublicLibraryProps) {
+  const siteText = resolveSiteText(siteTextProp ?? meta?.siteText);
   const [books, setBooks] = useState<Book[]>([]);
   const [genres, setGenres] = useState<FacetItem[]>([]);
   const [authors, setAuthors] = useState<FacetItem[]>([]);
@@ -366,16 +370,21 @@ export function PublicLibrary({
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
           <div className="lg:col-span-7 flex flex-col justify-between py-2 space-y-6">
             <div className="space-y-4">
-              <p className="text-xs font-sans uppercase tracking-widest text-stone-500 dark:text-stone-400">
-                Personal Digital Library · OPDS &amp; Direct Reader
-              </p>
-              <h1 className="font-serif text-4xl md:text-5xl leading-[1.12] font-medium text-[#1C1917] dark:text-[#F5F2EB] text-balance max-w-2xl">
-                A quiet reading room for your local e-book and audiobook collection.
-              </h1>
-              <p className="text-base text-stone-600 dark:text-stone-300 leading-relaxed max-w-xl">
-                Read EPUBs and PDFs or listen to audiobooks directly in the browser with saved progress, search your
-                local shelves by title, author, or series, or connect Moon+ Reader on Android via OPDS.
-              </p>
+              {siteText.tagline && (
+                <p className="text-xs font-sans uppercase tracking-widest text-stone-500 dark:text-stone-400">
+                  {siteText.tagline}
+                </p>
+              )}
+              {siteText.heroTitle && (
+                <h1 className="font-serif text-4xl md:text-5xl leading-[1.12] font-medium text-[#1C1917] dark:text-[#F5F2EB] text-balance max-w-2xl">
+                  {siteText.heroTitle}
+                </h1>
+              )}
+              {siteText.heroSubtitle && (
+                <p className="text-base text-stone-600 dark:text-stone-300 leading-relaxed max-w-xl">
+                  {siteText.heroSubtitle}
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -428,7 +437,7 @@ export function PublicLibrary({
                 className="px-5 py-2.5 text-sm font-medium rounded-lg border border-stone-300 dark:border-stone-700 text-[#1C1917] dark:text-[#F5F2EB] hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Smartphone className="w-4 h-4" />
-                Connect Moon+ Reader
+                {siteText.heroOpdsButtonLabel}
               </button>
             </div>
           </div>
@@ -451,7 +460,7 @@ export function PublicLibrary({
             <div className="flex items-baseline justify-between border-b border-stone-200 dark:border-stone-800 pb-2.5">
               <div className="flex items-baseline gap-3">
                 <h2 className="font-serif text-2xl font-medium text-[#1C1917] dark:text-[#F5F2EB]">
-                  Continue Reading
+                  {siteText.continueReadingHeading}
                 </h2>
                 <span className="text-xs text-stone-500 dark:text-stone-400">
                   Synced for {user.username}
@@ -571,7 +580,7 @@ export function PublicLibrary({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search local collection by title, author, genre, or series..."
+              placeholder={siteText.searchPlaceholder}
               aria-label="Search books by title, author, genre, or series"
               className="w-full min-w-[200px] pl-10 pr-4 py-2.5 text-sm rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
             />
@@ -747,10 +756,12 @@ export function PublicLibrary({
           {/* Catalog Grid */}
           {authRequiredError ? (
             <div className="border border-stone-200 dark:border-stone-800 rounded-xl p-10 text-center space-y-4 bg-[#F5F2EB]/60 dark:bg-[#1A1816]">
-              <h2 className="font-serif text-2xl font-medium">Private Library Access</h2>
-              <p className="text-sm text-stone-600 dark:text-stone-300 max-w-md mx-auto">
-                This library requires a Reader or Administrator account to browse and read books.
-              </p>
+              <h2 className="font-serif text-2xl font-medium">{siteText.privateLibraryHeading}</h2>
+              {siteText.privateLibraryMessage && (
+                <p className="text-sm text-stone-600 dark:text-stone-300 max-w-md mx-auto">
+                  {siteText.privateLibraryMessage}
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => onOpenAuth()}
@@ -775,11 +786,14 @@ export function PublicLibrary({
             </div>
           ) : books.length === 0 ? (
             <div className="border border-stone-200 dark:border-stone-800 rounded-xl p-12 text-center space-y-3">
-              <p className="font-serif text-xl text-[#1C1917] dark:text-[#F5F2EB]">No matching volumes found</p>
-              <p className="text-sm text-stone-500 dark:text-stone-400">
-                Try clearing your search filter or ask an administrator to import books from the internet or watch
-                folder.
+              <p className="font-serif text-xl text-[#1C1917] dark:text-[#F5F2EB]">
+                {siteText.emptySearchHeading}
               </p>
+              {siteText.emptySearchMessage && (
+                <p className="text-sm text-stone-500 dark:text-stone-400">
+                  {siteText.emptySearchMessage}
+                </p>
+              )}
               {(query ||
                 selectedGenre !== 'all' ||
                 selectedAuthor !== 'all' ||
@@ -827,12 +841,13 @@ export function PublicLibrary({
                   {sortedSeriesNames.length === 0 ? (
                     <div className="border border-stone-200 dark:border-stone-800 rounded-xl p-10 text-center space-y-2">
                       <p className="font-serif text-xl text-[#1C1917] dark:text-[#F5F2EB]">
-                        No series assigned yet
+                        {siteText.emptySeriesHeading}
                       </p>
-                      <p className="text-sm text-stone-500 dark:text-stone-400">
-                        Administrators can organize books into series with reading order or auto-detect series from the
-                        internet in the Admin Console.
-                      </p>
+                      {siteText.emptySeriesMessage && (
+                        <p className="text-sm text-stone-500 dark:text-stone-400">
+                          {siteText.emptySeriesMessage}
+                        </p>
+                      )}
                     </div>
                   ) : (
                     sortedSeriesNames.map((seriesName) => {
@@ -1351,7 +1366,7 @@ export function PublicLibrary({
                 </div>
 
                 <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
-                  {selectedBook.description || 'Local volume indexed in the Bookshelf archival catalog.'}
+                  {selectedBook.description || siteText.bookDefaultDescription}
                 </p>
 
                 <dl className="grid grid-cols-2 gap-y-2 gap-x-4 pt-3 border-t border-stone-200 dark:border-stone-800 text-xs">
@@ -1562,12 +1577,18 @@ export function PublicLibrary({
       {/* Quiet Editorial Footer with Required X.X.X Build Number */}
       <footer className="border-t border-stone-200 dark:border-stone-800 py-6 px-6">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-stone-500 dark:text-stone-400">
-          <div className="flex items-center gap-3">
-            <span className="font-serif text-sm text-[#1C1917] dark:text-[#F5F2EB]">Bookshelf</span>
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3">
+            <span className="font-serif text-sm text-[#1C1917] dark:text-[#F5F2EB]">{siteText.siteName}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
               Build {meta?.buildVersion || import.meta.env.VITE_APP_VERSION || '1.2.0'}
             </span>
+            {siteText.footerNote && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{siteText.footerNote}</span>
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-5">
@@ -1576,7 +1597,7 @@ export function PublicLibrary({
               onClick={onOpenOpds}
               className="hover:text-[#1C1917] dark:hover:text-white transition-colors cursor-pointer"
             >
-              OPDS Catalog
+              {siteText.footerOpdsLabel}
             </button>
             <button
               type="button"

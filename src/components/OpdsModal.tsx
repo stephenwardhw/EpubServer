@@ -1,13 +1,18 @@
 import { Check, Copy, Smartphone, X } from 'lucide-react';
 import { useState } from 'react';
-import type { ServerMeta } from '../types';
+import type { ServerMeta, SiteTextConfig } from '../types';
 
 interface OpdsModalProps {
   meta: ServerMeta | null;
+  siteText: SiteTextConfig;
   onClose: () => void;
 }
 
-export function OpdsModal({ meta, onClose }: OpdsModalProps) {
+export function OpdsModal({ meta, siteText, onClose }: OpdsModalProps) {
+  const steps = siteText.opdsStepsText
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const opdsUrl = meta?.opdsUrl || `${window.location.origin}/opds`;
   const searchUrl = meta?.openSearchUrl || `${window.location.origin}/opds/search.xml`;
@@ -25,7 +30,7 @@ export function OpdsModal({ meta, onClose }: OpdsModalProps) {
         <div className="px-5 sm:px-6 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <Smartphone className="w-4 h-4 text-[#9A3412] shrink-0" />
-            <h2 className="font-serif text-lg font-medium truncate">Connect eReader &amp; Moon+ Reader</h2>
+            <h2 className="font-serif text-lg font-medium truncate">{siteText.opdsModalTitle}</h2>
           </div>
           <button
             type="button"
@@ -38,10 +43,11 @@ export function OpdsModal({ meta, onClose }: OpdsModalProps) {
         </div>
 
         <div className="p-5 sm:p-6 space-y-5 text-sm flex-1 min-h-0 overflow-y-auto overscroll-contain">
-          <p className="text-stone-600 dark:text-stone-300 leading-relaxed">
-            Bookshelf publishes an OPDS 1.2 Atom catalog compatible with <strong>Moon+ Reader (Android)</strong>,{' '}
-            <strong>KOReader</strong>, <strong>PocketBook</strong>, and other cross-platform e-reader clients.
-          </p>
+          {siteText.opdsIntroText && (
+            <p className="text-stone-600 dark:text-stone-300 leading-relaxed">
+              {siteText.opdsIntroText}
+            </p>
+          )}
 
           <div className="space-y-3">
             <div>
@@ -83,20 +89,22 @@ export function OpdsModal({ meta, onClose }: OpdsModalProps) {
             </div>
           </div>
 
-          <div className="border-t border-stone-200 dark:border-stone-800 pt-4 space-y-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
-              Moon+ Reader Setup Steps
-            </h3>
-            <ol className="list-decimal list-inside space-y-1.5 text-stone-600 dark:text-stone-300">
-              <li>Open Moon+ Reader and select <strong>Net Library</strong> from the drawer.</li>
-              <li>Tap <strong>Add New Catalog</strong> and paste the OPDS Catalog Endpoint above.</li>
-              <li>
-                If private library mode is enabled, enter your Bookshelf <strong>Reader</strong> or{' '}
-                <strong>Administrator</strong> username and password (HTTP Basic Auth).
-              </li>
-              <li>Browse All Books, Genres, or Authors and tap any EPUB or PDF to download directly to your shelf.</li>
-            </ol>
-          </div>
+          {(siteText.opdsStepsHeading || steps.length > 0) && (
+            <div className="border-t border-stone-200 dark:border-stone-800 pt-4 space-y-2">
+              {siteText.opdsStepsHeading && (
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                  {siteText.opdsStepsHeading}
+                </h3>
+              )}
+              {steps.length > 0 && (
+                <ol className="list-decimal list-inside space-y-1.5 text-stone-600 dark:text-stone-300">
+                  {steps.map((step, idx) => (
+                    <li key={`${idx}-${step.slice(0, 16)}`}>{step}</li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

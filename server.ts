@@ -71,6 +71,18 @@ import {
 } from './src/server/scanner.ts';
 import { seedStarterCollectionIfEmpty } from './src/server/seed.ts';
 import { getVpnStatus, requireAdminVpn } from './src/server/vpnGuard.ts';
+import { resolveSiteText, sanitizeSiteTextInput, type SiteTextConfig } from './src/siteText.ts';
+
+async function loadSiteTextConfig(): Promise<SiteTextConfig> {
+  const raw = await getSetting('site_text');
+  if (!raw) return resolveSiteText();
+  try {
+    const parsed = JSON.parse(raw) as Partial<SiteTextConfig>;
+    return resolveSiteText(parsed);
+  } catch {
+    return resolveSiteText();
+  }
+}
 
 interface BookRow {
   id: number;
@@ -215,6 +227,7 @@ async function startServer() {
     );
     const baseUrl = getRequestBaseUrl(req);
     const vpn = await getVpnStatus(req);
+    const siteText = await loadSiteTextConfig();
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -227,6 +240,7 @@ async function startServer() {
       openSearchUrl: `${baseUrl}/opds/search.xml`,
       vpnEligible: !vpn.strictMode || vpn.matchesVpnCidr,
       inLocalVpn: vpn.matchesVpnCidr,
+      siteText,
     });
   });
 
@@ -1186,6 +1200,8 @@ async function startServer() {
       ? collectBookFiles(config.watchDir, config.watchDir).length
       : 0;
 
+    const siteText = await loadSiteTextConfig();
+
     res.json({
       buildVersion: getBuildVersion(),
       stats: {
@@ -1210,6 +1226,7 @@ async function startServer() {
       smtp: getSmtpPublicStatus(),
       watcherStatus: getWatcherStatus(),
       scanLogs,
+      siteText,
     });
   });
 
@@ -2018,6 +2035,16 @@ async function startServer() {
       scanIntervalMinutes: interval,
       publicCatalogOpen: config.publicCatalogOpen,
       privateServer: config.privateServer,
+    });
+  });
+
+  adminRouter.put('/site-text', async (req, res) => {
+    const payload = req.body?.siteText && typeof req.body.siteText === 'object' ? req.body.siteText : req.body;
+    const sanitized = sanitizeSiteTextInput(payload);
+    await setSetting('site_text', JSON.stringify(sanitized));
+    res.json({
+      ok: true,
+      siteText: sanitized,
     });
   });
 

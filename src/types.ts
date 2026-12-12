@@ -1,3 +1,6 @@
+import type { SiteTextConfig } from './siteText';
+
+export type { SiteTextConfig };
 export type UserRole = 'reader' | 'admin';
 
 export type BookFormat = 'epub' | 'pdf' | 'm4b' | 'm4a' | 'mp3' | 'ogg' | 'opus' | 'flac' | 'aac' | 'wav' | 'zip';
@@ -87,6 +90,7 @@ export interface ServerMeta {
   openSearchUrl: string;
   vpnEligible: boolean;
   inLocalVpn: boolean;
+  siteText?: SiteTextConfig;
 }
 
 export interface ScanLog {
@@ -166,6 +170,7 @@ export interface AdminOverview {
   };
   watcherStatus: WatcherStatus;
   scanLogs: ScanLog[];
+  siteText?: SiteTextConfig;
 }
 
 export interface DuplicateGroup {

@@ -13,6 +13,7 @@ import { PublicLibrary } from './components/PublicLibrary';
 import { TopBar } from './components/TopBar';
 import { isAudiobookFormat, type Book, type ServerMeta, type User } from './types';
 import { resolveEffectiveBookProgress, setLocalProgressUserId } from './offlineCache';
+import { resolveSiteText } from './siteText';
 
 function readInitialRoute(): 'library' | 'admin' {
   return window.location.pathname.startsWith('/admin') ? 'admin' : 'library';
@@ -183,6 +184,11 @@ export default function App() {
   };
 
   const canAccessAdmin = Boolean(user?.role === 'admin' && (meta ? meta.vpnEligible : true));
+  const siteText = resolveSiteText(meta?.siteText);
+
+  useEffect(() => {
+    document.title = siteText.tagline ? `${siteText.siteName} — ${siteText.tagline}` : siteText.siteName;
+  }, [siteText.siteName, siteText.tagline]);
 
   return (
     <div className="min-h-screen bg-[#FBF9F5] text-[#1C1917] dark:bg-[#121110] dark:text-[#F5F2EB] transition-colors">
@@ -201,6 +207,7 @@ export default function App() {
         onToggleDarkMode={() => setDarkMode((d) => !d)}
         canAccessAdmin={canAccessAdmin}
         user={user}
+        siteText={siteText}
       />
 
       {verificationNotice && (
@@ -239,6 +246,7 @@ export default function App() {
       ) : (
         <PublicLibrary
           meta={meta}
+          siteText={siteText}
           user={user}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
@@ -286,11 +294,12 @@ export default function App() {
         />
       )}
 
-      {showOpdsModal && <OpdsModal meta={meta} onClose={() => setShowOpdsModal(false)} />}
+      {showOpdsModal && <OpdsModal meta={meta} siteText={siteText} onClose={() => setShowOpdsModal(false)} />}
 
       {showAboutModal && (
         <AboutModal
           buildVersion={resolveDisplayBuildVersion(meta?.buildVersion, import.meta.env.VITE_APP_VERSION)}
+          siteText={siteText}
           onClose={() => setShowAboutModal(false)}
         />
       )}

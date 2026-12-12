@@ -12,7 +12,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { User } from '../types';
+import type { SiteTextConfig, User } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
@@ -27,6 +27,7 @@ interface TopBarProps {
   onToggleDarkMode: () => void;
   canAccessAdmin: boolean;
   user: User | null;
+  siteText: SiteTextConfig;
 }
 
 export function TopBar({
@@ -41,6 +42,7 @@ export function TopBar({
   onToggleDarkMode,
   canAccessAdmin,
   user,
+  siteText,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -119,7 +121,7 @@ export function TopBar({
             }}
             className="font-serif text-2xl font-semibold tracking-tight text-[#1C1917] dark:text-[#F5F2EB] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded-sm"
           >
-            Bookshelf
+            {siteText.siteName}
           </button>
 
           {menuOpen && (
@@ -155,7 +157,7 @@ export function TopBar({
                 }`}
               >
                 <Library className="w-4 h-4 shrink-0" />
-                <span>Catalogue</span>
+                <span>{siteText.navCatalogueLabel}</span>
               </button>
 
               <button
@@ -170,7 +172,7 @@ export function TopBar({
                 className="w-full px-3.5 py-2 text-left text-sm text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
               >
                 <Layers className="w-4 h-4 shrink-0" />
-                <span>Browse Genres</span>
+                <span>{siteText.navGenresLabel}</span>
               </button>
 
               <button
@@ -180,7 +182,7 @@ export function TopBar({
                 className="w-full px-3.5 py-2 text-left text-sm text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
               >
                 <Smartphone className="w-4 h-4 shrink-0" />
-                <span>eReader Sync (OPDS)</span>
+                <span>{siteText.navOpdsLabel}</span>
               </button>
 
               {canAccessAdmin && (
@@ -218,7 +220,7 @@ export function TopBar({
                 className="w-full px-3.5 py-2 text-left text-sm text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
               >
                 <Info className="w-4 h-4 shrink-0" />
-                <span>About Bookshelf</span>
+                <span>{siteText.aboutModalTitle}</span>
               </button>
 
               <div className="my-1 border-t border-stone-200 dark:border-stone-800" />
@@ -262,7 +264,7 @@ export function TopBar({
                 : 'border-transparent'
             }`}
           >
-            Catalogue
+            {siteText.navCatalogueLabel}
           </button>
           <button
             type="button"
@@ -272,14 +274,14 @@ export function TopBar({
             }}
             className="hover:text-[#1C1917] dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 border-b border-transparent"
           >
-            Genres
+            {siteText.navGenresLabel}
           </button>
           <button
             type="button"
             onClick={onOpenOpds}
             className="hover:text-[#1C1917] dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 border-b border-transparent"
           >
-            eReader Sync
+            {siteText.navOpdsLabel}
           </button>
           {canAccessAdmin && (
             <button
@@ -320,8 +322,8 @@ export function TopBar({
           <button
             type="button"
             onClick={onOpenAbout}
-            title="About Bookshelf"
-            aria-label="About Bookshelf"
+            title={siteText.aboutModalTitle}
+            aria-label={siteText.aboutModalTitle}
             className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-stone-300 dark:border-stone-700 text-[#9A3412] dark:text-[#FDBA74] hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors shrink-0 cursor-pointer"
           >
             <BookOpen className="w-4 h-4" />
