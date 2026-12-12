@@ -15,8 +15,22 @@ import { isAudiobookFormat, type Book, type ServerMeta, type User } from './type
 import { isBookAvailableOffline, resolveEffectiveBookProgress, setLocalProgressUserId } from './offlineCache';
 import { resolveSiteText } from './siteText';
 
+const THEME_STORAGE_KEY = 'bookshelf_theme_mode_v1';
+
 function readInitialRoute(): 'library' | 'admin' {
   return window.location.pathname.startsWith('/admin') ? 'admin' : 'library';
+}
+
+function readInitialDarkMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'dark') return true;
+    if (saved === 'light') return false;
+  } catch {
+    // Ignore storage access errors
+  }
+  return false;
 }
 
 function parseSemver(v: string | undefined): [number, number, number] | null {
@@ -44,7 +58,7 @@ export default function App() {
   const [meta, setMeta] = useState<ServerMeta | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [hasAdmin, setHasAdmin] = useState(true);
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(readInitialDarkMode);
 
   const [activeBook, setActiveBook] = useState<Book | null>(null);
   const [showOpdsModal, setShowOpdsModal] = useState(false);
@@ -133,6 +147,15 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, darkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage access errors
+    }
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', darkMode ? '#121110' : '#FBF9F5');
+    }
   }, [darkMode]);
 
   useEffect(() => {

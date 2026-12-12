@@ -28,6 +28,17 @@
       href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          if (window.localStorage.getItem('bookshelf_theme_mode_v1') === 'dark') {
+            document.documentElement.classList.add('dark');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', '#121110');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-[#FBF9F5] text-[#1C1917] dark:bg-[#121110] dark:text-[#F5F2EB] antialiased selection:bg-[#9A3412]/15 selection:text-[#9A3412]">
     <div id="root"></div>
