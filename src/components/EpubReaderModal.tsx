@@ -60,6 +60,9 @@ interface ReaderTypographySettings {
   justifyText: boolean;
   indentFirstLine: boolean;
   textTone: number;
+  marginLeft: number;
+  marginRight: number;
+  linkMargins: boolean;
 }
 
 interface SelectionMenuState {
@@ -195,7 +198,9 @@ const FONT_OPTIONS: Array<{
 ];
 
 function getDefaultSettings(): ReaderTypographySettings {
-  const defaultFontSize = typeof window !== 'undefined' && window.innerWidth < 640 ? 16 : 18;
+  const isNarrow = typeof window !== 'undefined' && window.innerWidth < 640;
+  const defaultFontSize = isNarrow ? 16 : 18;
+  const defaultMargin = isNarrow ? 8 : 16;
   return {
     theme: 'paper',
     fontFamily: 'serif',
@@ -205,6 +210,9 @@ function getDefaultSettings(): ReaderTypographySettings {
     justifyText: false,
     indentFirstLine: false,
     textTone: 0,
+    marginLeft: defaultMargin,
+    marginRight: defaultMargin,
+    linkMargins: true,
   };
 }
 
@@ -238,6 +246,9 @@ function loadSavedSettings(): ReaderTypographySettings {
       indentFirstLine:
         typeof parsed.indentFirstLine === 'boolean' ? parsed.indentFirstLine : defaults.indentFirstLine,
       textTone: Math.round(clampNumber(parsed.textTone, -50, 50, defaults.textTone)),
+      marginLeft: Math.round(clampNumber(parsed.marginLeft, 0, 96, defaults.marginLeft)),
+      marginRight: Math.round(clampNumber(parsed.marginRight, 0, 96, defaults.marginRight)),
+      linkMargins: typeof parsed.linkMargins === 'boolean' ? parsed.linkMargins : defaults.linkMargins,
     };
   } catch {
     return defaults;
@@ -797,6 +808,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const [justifyText, setJustifyText] = useState<boolean>(initialSettings.justifyText);
   const [indentFirstLine, setIndentFirstLine] = useState<boolean>(initialSettings.indentFirstLine);
   const [textTone, setTextTone] = useState<number>(initialSettings.textTone);
+  const [marginLeft, setMarginLeft] = useState<number>(initialSettings.marginLeft);
+  const [marginRight, setMarginRight] = useState<number>(initialSettings.marginRight);
+  const [linkMargins, setLinkMargins] = useState<boolean>(initialSettings.linkMargins);
 
   const {
     keepScreenOn,
@@ -870,6 +884,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     justifyText,
     indentFirstLine,
     textTone,
+    marginLeft,
+    marginRight,
+    linkMargins,
   };
   const typographyRef = useRef<ReaderTypographySettings>(typographySettings);
   typographyRef.current = typographySettings;
@@ -914,12 +931,27 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           justifyText,
           indentFirstLine,
           textTone,
+          marginLeft,
+          marginRight,
+          linkMargins,
         })
       );
     } catch {
       // Ignore storage errors
     }
-  }, [theme, fontFamily, fontSize, lineHeight, paragraphSpacing, justifyText, indentFirstLine, textTone]);
+  }, [
+    theme,
+    fontFamily,
+    fontSize,
+    lineHeight,
+    paragraphSpacing,
+    justifyText,
+    indentFirstLine,
+    textTone,
+    marginLeft,
+    marginRight,
+    linkMargins,
+  ]);
 
   const persistEpubProgress = useCallback(
     (cfi: string, pct: number, explicitIsRead?: boolean) => {
@@ -1193,6 +1225,10 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           spread: initialSpread,
           flow: 'paginated',
         });
+        const initialSettingsObj = (rendition as unknown as { settings?: { gap?: number } }).settings;
+        if (initialSettingsObj) {
+          initialSettingsObj.gap = twoPageView ? 36 : 12;
+        }
         renditionRef.current = rendition;
 
         const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth < 640;
@@ -2010,7 +2046,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     const renditionAny = rendition as unknown as {
       spread?: (mode: string) => void;
       resize?: (width?: number, height?: number, epubcfi?: string) => void;
+      settings?: { gap?: number };
     };
+    if (renditionAny.settings) {
+      renditionAny.settings.gap = twoPageView ? 36 : 12;
+    }
     const nextSpread = twoPageView ? 'always' : 'none';
     const spreadChanged = Boolean(lastStageMetricRef.current && lastStageMetricRef.current.spread !== nextSpread);
     if (spreadChanged) {
@@ -2054,7 +2094,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       if (timer) clearTimeout(timer);
       observer?.disconnect();
     };
-  }, [twoPageView, loading, showToc]);
+  }, [twoPageView, loading, showToc, marginLeft, marginRight]);
 
   // Live-update theme, text contrast/tone, font family, font size, line height, paragraph spacing, justification, and indentation
   useEffect(() => {
@@ -2070,6 +2110,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       justifyText,
       indentFirstLine,
       textTone,
+      marginLeft,
+      marginRight,
+      linkMargins,
     };
 
     rendition.themes.select(theme);
@@ -2151,6 +2194,22 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     return () => window.removeEventListener('keydown', handleKey);
   }, [dismissSelectionMenu, handleClose, showSettings]);
 
+  const updateLeftMargin = (nextVal: number) => {
+    const clamped = Math.round(clampNumber(nextVal, 0, 96, marginLeft));
+    setMarginLeft(clamped);
+    if (linkMargins) {
+      setMarginRight(clamped);
+    }
+  };
+
+  const updateRightMargin = (nextVal: number) => {
+    const clamped = Math.round(clampNumber(nextVal, 0, 96, marginRight));
+    setMarginRight(clamped);
+    if (linkMargins) {
+      setMarginLeft(clamped);
+    }
+  };
+
   const handleResetSettings = () => {
     const defaults = getDefaultSettings();
     setTheme(defaults.theme);
@@ -2161,6 +2220,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     setJustifyText(defaults.justifyText);
     setIndentFirstLine(defaults.indentFirstLine);
     setTextTone(defaults.textTone);
+    setMarginLeft(defaults.marginLeft);
+    setMarginRight(defaults.marginRight);
+    setLinkMargins(defaults.linkMargins);
     resetDisplaySettings();
   };
 
@@ -2445,6 +2507,8 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                         WebkitTextStroke:
                           previewText.strokePx > 0 ? `${previewText.strokePx}px currentColor` : undefined,
                         textAlign: justifyText ? 'justify' : 'left',
+                        paddingLeft: `min(${Math.round(marginLeft * 0.5)}px, 28%)`,
+                        paddingRight: `min(${Math.round(marginRight * 0.5)}px, 28%)`,
                       }}
                     >
                       <p
@@ -2814,6 +2878,130 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                     }`}
                   >
                     {preset.label} ({preset.val}em)
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Left & Right Page Margins */}
+            <div className="space-y-3 rounded-xl border border-current/15 p-4 bg-black/[0.02] dark:bg-white/[0.03]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-mono uppercase tracking-wider opacity-70">Page Margins</span>
+                <label className="inline-flex items-center gap-2 text-xs cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={linkMargins}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setLinkMargins(next);
+                      if (next) {
+                        setMarginRight(marginLeft);
+                      }
+                    }}
+                    className="h-3.5 w-3.5 rounded accent-[#9A3412] cursor-pointer"
+                  />
+                  <span className="opacity-80">Link Left &amp; Right</span>
+                </label>
+              </div>
+
+              {/* Left Margin */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="reader-margin-left-slider" className="text-xs opacity-75">
+                    Left Margin
+                  </label>
+                  <span className="text-xs font-mono tabular-nums font-semibold">{marginLeft}px</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => updateLeftMargin(marginLeft - 4)}
+                    aria-label="Decrease left margin"
+                    className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    id="reader-margin-left-slider"
+                    type="range"
+                    min={0}
+                    max={96}
+                    step={4}
+                    value={marginLeft}
+                    onChange={(e) => updateLeftMargin(Number(e.target.value))}
+                    className="flex-1 accent-[#9A3412] cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => updateLeftMargin(marginLeft + 4)}
+                    aria-label="Increase left margin"
+                    className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Right Margin */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="reader-margin-right-slider" className="text-xs opacity-75">
+                    Right Margin
+                  </label>
+                  <span className="text-xs font-mono tabular-nums font-semibold">{marginRight}px</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => updateRightMargin(marginRight - 4)}
+                    aria-label="Decrease right margin"
+                    className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    id="reader-margin-right-slider"
+                    type="range"
+                    min={0}
+                    max={96}
+                    step={4}
+                    value={marginRight}
+                    onChange={(e) => updateRightMargin(Number(e.target.value))}
+                    className="flex-1 accent-[#9A3412] cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => updateRightMargin(marginRight + 4)}
+                    aria-label="Increase right margin"
+                    className="p-2 rounded-lg border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {[
+                  { label: 'Compact', val: 0 },
+                  { label: 'Narrow', val: 8 },
+                  { label: 'Standard', val: 16 },
+                  { label: 'Wide', val: 36 },
+                  { label: 'Book', val: 56 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setMarginLeft(preset.val);
+                      setMarginRight(preset.val);
+                    }}
+                    className={`px-2.5 py-1 rounded-md border text-[11px] font-mono cursor-pointer ${
+                      marginLeft === preset.val && marginRight === preset.val
+                        ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                        : 'border-current/20 hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {preset.label} ({preset.val}px)
                   </button>
                 ))}
               </div>
@@ -3314,24 +3502,30 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                     ? 'animate-apple-underlay-prev'
                     : ''
               }`}
+              style={{
+                paddingLeft: `min(${marginLeft}px, 30%)`,
+                paddingRight: `min(${marginRight}px, 30%)`,
+              }}
             >
-              <div
-                ref={viewerRef}
-                className="w-full h-full touch-none [&_.epub-container]:touch-none [&_.epub-view]:touch-none [&_iframe]:touch-none"
-              />
-            </div>
+              <div className="relative w-full h-full min-w-0">
+                <div
+                  ref={viewerRef}
+                  className="w-full h-full touch-none [&_.epub-container]:touch-none [&_.epub-view]:touch-none [&_iframe]:touch-none"
+                />
 
-            {/* Subtle open-book center spine crease in Two-Page Spread mode */}
-            {twoPageView && !loading && !error && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-8 z-10"
-                style={{
-                  background:
-                    'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.06) 46%, rgba(0,0,0,0.13) 50%, rgba(0,0,0,0.06) 54%, rgba(0,0,0,0) 100%)',
-                }}
-              />
-            )}
+                {/* Subtle open-book center spine crease in Two-Page Spread mode */}
+                {twoPageView && !loading && !error && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-8 z-10"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.06) 46%, rgba(0,0,0,0.13) 50%, rgba(0,0,0,0.06) 54%, rgba(0,0,0,0) 100%)',
+                    }}
+                  />
+                )}
+              </div>
+            </div>
 
             {flipAnim && (
               <>
