@@ -808,7 +808,7 @@ export function getPendingProgressCount(): number {
   return Object.keys(readPendingProgressMap()).length;
 }
 
-function parseProgressTimestampMs(ts: string | undefined): number {
+export function parseProgressTimestampMs(ts: string | undefined): number {
   if (!ts) return 0;
   const iso = ts.includes('T') ? ts : `${ts.replace(' ', 'T')}Z`;
   const parsed = Date.parse(iso);

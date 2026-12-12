@@ -25,7 +25,12 @@ import {
   setBookReadStatus,
 } from '../api';
 import { useOfflineBookIds, useOnlineStatus } from '../hooks/usePWAInstall';
-import { applyPendingOfflineProgressToBooks, OFFLINE_PROGRESS_EVENT, resolveEffectiveBookProgress } from '../offlineCache';
+import {
+  applyPendingOfflineProgressToBooks,
+  OFFLINE_PROGRESS_EVENT,
+  parseProgressTimestampMs,
+  resolveEffectiveBookProgress,
+} from '../offlineCache';
 import { isAudiobookFormat, type Book, type FacetItem, type ServerMeta, type User } from '../types';
 import { BookCover } from './BookCover';
 
@@ -89,6 +94,7 @@ export function PublicLibrary({
   const [clearingProgressId, setClearingProgressId] = useState<number | null>(null);
   const [togglingReadId, setTogglingReadId] = useState<number | null>(null);
   const [cachingBookId, setCachingBookId] = useState<number | null>(null);
+  const [rememberedResumeBook, setRememberedResumeBook] = useState<Book | null>(null);
   const offlineBookIds = useOfflineBookIds();
   const isOnline = useOnlineStatus();
 
@@ -298,8 +304,7 @@ export function PublicLibrary({
     selectedSeries === 'all' &&
     selectedFormat === 'all';
 
-  const continueReadingBooks = useMemo(() => {
-    if (!user) return [];
+  const latestInProgressBooks = useMemo(() => {
     return books
       .filter(
         (b) =>
@@ -308,19 +313,45 @@ export function PublicLibrary({
           (b.progress.percentage > 0 || Boolean(b.progress.location))
       )
       .sort((a, b) => {
-        const ta = new Date(a.progress?.updatedAt || 0).getTime() || 0;
-        const tb = new Date(b.progress?.updatedAt || 0).getTime() || 0;
+        const ta = parseProgressTimestampMs(a.progress?.updatedAt);
+        const tb = parseProgressTimestampMs(b.progress?.updatedAt);
         if (tb !== ta) return tb - ta;
         return b.id - a.id;
-      })
-      .slice(0, 4);
-  }, [books, user]);
+      });
+  }, [books]);
+
+  useEffect(() => {
+    if (!isUnfiltered || loading || authRequiredError) return;
+    setRememberedResumeBook(latestInProgressBooks[0] || null);
+  }, [isUnfiltered, loading, authRequiredError, latestInProgressBooks]);
+
+  const lastReadingBook = useMemo(() => {
+    if (isUnfiltered) {
+      return latestInProgressBooks[0] || null;
+    }
+    if (!rememberedResumeBook) return null;
+    const fromCurrent = books.find((b) => b.id === rememberedResumeBook.id);
+    const candidate = fromCurrent || rememberedResumeBook;
+    const effective = resolveEffectiveBookProgress(candidate);
+    if (!effective || effective.isRead || (effective.percentage <= 0 && !effective.location)) {
+      return null;
+    }
+    return { ...candidate, progress: effective };
+  }, [isUnfiltered, latestInProgressBooks, rememberedResumeBook, books]);
+
+  const continueReadingBooks = useMemo(() => {
+    if (!user) return [];
+    return latestInProgressBooks.slice(0, 4);
+  }, [latestInProgressBooks, user]);
 
   // Background-download current EPUBs (Continue Reading & last-opened) so opening the reader is instant on slow networks
   useEffect(() => {
     if (loading || authRequiredError || requiresReaderAuthForDownload || books.length === 0) return;
-    prefetchCurrentEpubs(continueReadingBooks, books);
-  }, [books, continueReadingBooks, loading, authRequiredError, requiresReaderAuthForDownload]);
+    const priorityBooks = lastReadingBook
+      ? [lastReadingBook, ...continueReadingBooks.filter((b) => b.id !== lastReadingBook.id)]
+      : continueReadingBooks;
+    prefetchCurrentEpubs(priorityBooks, books);
+  }, [books, continueReadingBooks, lastReadingBook, loading, authRequiredError, requiresReaderAuthForDownload]);
 
   // Background-download the EPUB being inspected in the detail dialog while the reader glances at metadata
   useEffect(() => {
@@ -348,7 +379,36 @@ export function PublicLibrary({
             </div>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
-              {featuredBook ? (
+              {lastReadingBook ? (
+                <button
+                  type="button"
+                  onClick={() => onReadBook(lastReadingBook)}
+                  onMouseEnter={() => {
+                    if (!requiresReaderAuthForDownload && lastReadingBook.format === 'epub') {
+                      prefetchEpubBook(lastReadingBook, 'front');
+                    }
+                  }}
+                  onFocus={() => {
+                    if (!requiresReaderAuthForDownload && lastReadingBook.format === 'epub') {
+                      prefetchEpubBook(lastReadingBook, 'front');
+                    }
+                  }}
+                  title={`Continue "${lastReadingBook.title}" (${Math.max(0, Math.min(100, lastReadingBook.progress?.percentage ?? 0))}%)`}
+                  className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] transition-colors inline-flex items-center gap-2 cursor-pointer max-w-full min-w-0"
+                >
+                  {isAudiobookFormat(lastReadingBook.format) ? (
+                    <Headphones className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <BookOpen className="w-4 h-4 shrink-0" />
+                  )}
+                  <span className="shrink-0">
+                    {isAudiobookFormat(lastReadingBook.format) ? 'Continue Listening' : 'Continue Reading'}
+                  </span>
+                  <span className="truncate opacity-85 font-normal text-xs">
+                    · {lastReadingBook.title} ({Math.max(0, Math.min(100, lastReadingBook.progress?.percentage ?? 0))}%)
+                  </span>
+                </button>
+              ) : featuredBook ? (
                 <button
                   type="button"
                   onClick={() => onReadBook(featuredBook)}
