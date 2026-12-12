@@ -429,7 +429,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   const canGoNext = twoPageView ? leftPageNum + 2 <= totalPages : leftPageNum < totalPages;
 
   return (
-    <div className="fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden bg-[#22201E] text-[#F5F2EB] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+    <div className="fixed inset-0 w-full z-50 flex flex-col overflow-hidden overscroll-none bg-[#22201E] text-[#F5F2EB] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <div className="h-14 px-3 sm:px-4 md:px-6 border-b border-stone-700 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
         <div className="min-w-0">
           <h2 className="font-serif text-sm md:text-base font-medium truncate">{book.title}</h2>
@@ -865,7 +865,7 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
       {showSettings && (
         <div
           onClick={() => setShowSettings(false)}
-          className="fixed inset-0 h-[100dvh] z-[60] bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto"
         >
           <div
             onClick={(e) => e.stopPropagation()}

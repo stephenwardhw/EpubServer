@@ -2442,7 +2442,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     return (
       <div
         onClick={() => setShowSettings(false)}
-        className="fixed inset-0 h-[100dvh] z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto"
+        className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] overflow-y-auto"
       >
         <div
           onClick={(e) => e.stopPropagation()}
@@ -3170,7 +3170,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
 
   return (
     <div
-      className={`fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${themeCfg.container}`}
+      className={`fixed inset-0 w-full z-50 flex flex-col overflow-hidden overscroll-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${themeCfg.container}`}
     >
       {/* Reader Header */}
       <div className="h-14 px-3 sm:px-4 md:px-6 border-b border-stone-300/60 dark:border-stone-700/60 flex items-center justify-between gap-2 sm:gap-4 shrink-0">

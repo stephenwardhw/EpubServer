@@ -467,7 +467,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
   const activeChapter = activeChapterIndex >= 0 ? chapters[activeChapterIndex] : null;
 
   return (
-    <div className="fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden bg-[#FBF9F5] dark:bg-[#121110] text-[#1C1917] dark:text-[#F5F2EB] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+    <div className="fixed inset-0 w-full z-50 flex flex-col overflow-hidden overscroll-none bg-[#FBF9F5] dark:bg-[#121110] text-[#1C1917] dark:text-[#F5F2EB] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       {/* Header Toolbar */}
       <header className="h-14 border-b border-stone-200 dark:border-stone-800 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
