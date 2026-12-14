@@ -224,3 +224,13 @@ export interface EpubBookmark {
   pendingSync?: boolean;
 }
 
+export interface CoverSearchOption {
+  id: string;
+  source: 'Open Library' | 'Google Books' | 'Project Gutenberg';
+  title: string;
+  author: string;
+  publishedYear?: string;
+  previewUrl: string;
+  imageUrl: string;
+}
+

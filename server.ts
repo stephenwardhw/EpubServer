@@ -52,6 +52,7 @@ import { logError, logInfo } from './src/server/logger.ts';
 import { getSmtpPublicStatus, isSmtpConfigured, sendSmtpTestEmail, sendVerificationEmail } from './src/server/mailer.ts';
 import {
   detectSafeImageExtension,
+  downloadBookCoverFromUrl,
   enrichMetadataOnline,
   extractAudioChapters,
   extractEpubCoverImage,
@@ -59,6 +60,7 @@ import {
   extractLocalEpubMetadata,
   extractLocalPdfMetadata,
   lookupSeriesOnline,
+  searchOnlineCoverOptions,
 } from './src/server/metadata.ts';
 import { createOpdsRouter } from './src/server/opds.ts';
 import {
@@ -1855,6 +1857,54 @@ async function startServer() {
     await cleanupUnusedLocalCover(existing.cover_path);
     const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
     logInfo('catalogue', `Cleared custom cover for "${existing.title}" (id=${id}).`);
+    res.json({ book: updated ? serializeBook(updated, undefined, req.user?.id) : null });
+  });
+
+  adminRouter.get('/cover-options', async (req, res) => {
+    const title = String(req.query.title || '').trim().slice(0, 200);
+    const rawAuthor = String(req.query.author || '').trim().slice(0, 200);
+    const author = rawAuthor.toLowerCase() === 'unknown author' ? '' : rawAuthor;
+
+    if (!title && !author) {
+      res.status(400).json({ error: 'Provide a book title or author name to look up covers.' });
+      return;
+    }
+
+    const options = await searchOnlineCoverOptions({ title, author });
+    res.json({ options });
+  });
+
+  adminRouter.post('/books/:id/cover-from-url', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const existing = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+
+    const coverUrl = typeof req.body?.coverUrl === 'string' ? req.body.coverUrl.trim() : '';
+    if (!coverUrl || coverUrl.length > 1500) {
+      res.status(400).json({ error: 'A valid cover image URL is required.' });
+      return;
+    }
+
+    const saved = await downloadBookCoverFromUrl(coverUrl, `book-${id}-cover`);
+    if (!saved) {
+      res.status(400).json({
+        error: 'Could not download a valid image from the selected cover URL.',
+      });
+      return;
+    }
+
+    await dbRun('UPDATE books SET cover_path = ? WHERE id = ?', [saved.coverPath, id]);
+    await cleanupUnusedLocalCover(existing.cover_path);
+
+    const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    logInfo('catalogue', `Downloaded internet cover for "${existing.title}" (id=${id}).`);
     res.json({ book: updated ? serializeBook(updated, undefined, req.user?.id) : null });
   });
 

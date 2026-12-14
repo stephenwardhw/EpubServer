@@ -44,6 +44,7 @@ import {
   type AudioChapter,
   type AudioTrack,
   type Book,
+  type CoverSearchOption,
   type DictionaryLookupResult,
   type DuplicateGroup,
   type EpubBookmark,
@@ -802,6 +803,26 @@ export async function uploadBookCover(bookId: number, file: File): Promise<{ boo
 export async function deleteBookCover(bookId: number): Promise<{ book: Book }> {
   return apiRequest(`/api/admin/books/${bookId}/cover`, {
     method: 'DELETE',
+  });
+}
+
+export async function searchOnlineCovers(
+  title: string,
+  author?: string
+): Promise<{ options: CoverSearchOption[] }> {
+  const params = new URLSearchParams();
+  if (title.trim()) params.set('title', title.trim());
+  if (author && author.trim()) params.set('author', author.trim());
+  return apiRequest(`/api/admin/cover-options?${params.toString()}`);
+}
+
+export async function downloadBookCoverFromUrl(
+  bookId: number,
+  coverUrl: string
+): Promise<{ book: Book }> {
+  return apiRequest(`/api/admin/books/${bookId}/cover-from-url`, {
+    method: 'POST',
+    body: JSON.stringify({ coverUrl }),
   });
 }
 

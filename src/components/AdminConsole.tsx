@@ -40,6 +40,7 @@ import {
   deleteAdminUser,
   deleteBookCover,
   deleteDuplicateBatch,
+  downloadBookCoverFromUrl,
   downloadInternetBook,
   dropSampleIntoInbox,
   enrichAdminBook,
@@ -55,6 +56,7 @@ import {
   saveAdminSettings,
   saveAdminSiteText,
   searchInternetBooks,
+  searchOnlineCovers,
   sendSmtpTestEmail,
   startWatcher,
   stopWatcher,
@@ -67,6 +69,7 @@ import { DEFAULT_SITE_TEXT, resolveSiteText } from '../siteText';
 import type {
   AdminOverview,
   Book,
+  CoverSearchOption,
   DuplicateGroup,
   InternetBookResult,
   SiteTextConfig,
@@ -182,6 +185,13 @@ export function AdminConsole({
   const [editCoverFile, setEditCoverFile] = useState<File | null>(null);
   const [editCoverPreviewUrl, setEditCoverPreviewUrl] = useState<string | null>(null);
   const [editRemoveCover, setEditRemoveCover] = useState(false);
+  const [onlineCoverOptions, setOnlineCoverOptions] = useState<CoverSearchOption[]>([]);
+  const [searchingOnlineCovers, setSearchingOnlineCovers] = useState(false);
+  const [onlineCoverError, setOnlineCoverError] = useState('');
+  const [hasSearchedOnlineCovers, setHasSearchedOnlineCovers] = useState(false);
+  const [selectedOnlineCover, setSelectedOnlineCover] = useState<CoverSearchOption | null>(null);
+  const [downloadingOnlineCover, setDownloadingOnlineCover] = useState(false);
+  const [failedOnlineCoverIds, setFailedOnlineCoverIds] = useState<Record<string, boolean>>({});
   const [savingBookEdit, setSavingBookEdit] = useState(false);
 
   useEffect(() => {
@@ -543,11 +553,22 @@ export function AdminConsole({
     }
   };
 
+  const resetOnlineCoverPicker = () => {
+    setOnlineCoverOptions([]);
+    setSearchingOnlineCovers(false);
+    setOnlineCoverError('');
+    setHasSearchedOnlineCovers(false);
+    setSelectedOnlineCover(null);
+    setDownloadingOnlineCover(false);
+    setFailedOnlineCoverIds({});
+  };
+
   const openEditBookModal = (book: Book) => {
     setEditingBook(book);
     setEditCoverFile(null);
     setEditCoverPreviewUrl(null);
     setEditRemoveCover(false);
+    resetOnlineCoverPicker();
     setEditForm({
       title: book.title,
       author: book.author,
@@ -562,11 +583,12 @@ export function AdminConsole({
   };
 
   const closeEditBookModal = () => {
-    if (savingBookEdit) return;
+    if (savingBookEdit || downloadingOnlineCover) return;
     setEditingBook(null);
     setEditCoverFile(null);
     setEditCoverPreviewUrl(null);
     setEditRemoveCover(false);
+    resetOnlineCoverPicker();
   };
 
   const handleEditCoverSelect = (file: File | null) => {
@@ -581,8 +603,60 @@ export function AdminConsole({
     }
     setError('');
     setEditRemoveCover(false);
+    setSelectedOnlineCover(null);
     setEditCoverFile(file);
     setEditCoverPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleSearchOnlineCovers = async () => {
+    if (!editingBook) return;
+    const searchTitle = (editForm.title || editingBook.title || '').trim();
+    const rawAuthor = (editForm.author || editingBook.author || '').trim();
+    const searchAuthor = rawAuthor.toLowerCase() === 'unknown author' ? '' : rawAuthor;
+    if (!searchTitle && !searchAuthor) {
+      setOnlineCoverError('Enter a title or author name to search for covers online.');
+      return;
+    }
+    setSearchingOnlineCovers(true);
+    setOnlineCoverError('');
+    setSelectedOnlineCover(null);
+    setFailedOnlineCoverIds({});
+    setHasSearchedOnlineCovers(true);
+    try {
+      const res = await searchOnlineCovers(searchTitle, searchAuthor);
+      setOnlineCoverOptions(res.options || []);
+    } catch (err) {
+      setOnlineCoverError(err instanceof Error ? err.message : 'Could not look up covers online.');
+      setOnlineCoverOptions([]);
+    } finally {
+      setSearchingOnlineCovers(false);
+    }
+  };
+
+  const handleApplySelectedOnlineCover = async () => {
+    if (!editingBook || !selectedOnlineCover) return;
+    setDownloadingOnlineCover(true);
+    setOnlineCoverError('');
+    setError('');
+    try {
+      const res = await downloadBookCoverFromUrl(editingBook.id, selectedOnlineCover.imageUrl);
+      if (res.book) {
+        setEditingBook(res.book);
+        setBooks((prev) => prev.map((b) => (b.id === res.book.id ? res.book : b)));
+      }
+      setEditCoverFile(null);
+      setEditCoverPreviewUrl(null);
+      setEditRemoveCover(false);
+      setSelectedOnlineCover(null);
+      showNotice('Downloaded and replaced cover image.');
+      onCatalogChanged();
+    } catch (err) {
+      setOnlineCoverError(
+        err instanceof Error ? err.message : 'Failed to download selected cover image.'
+      );
+    } finally {
+      setDownloadingOnlineCover(false);
+    }
   };
 
   const handleSaveBookEdit = async (e: FormEvent) => {
@@ -608,23 +682,31 @@ export function AdminConsole({
         isbn: editForm.isbn,
         description: editForm.description,
       });
+      const hadCoverUpload = Boolean(editCoverFile);
+      const hadOnlineCoverDownload = !hadCoverUpload && Boolean(selectedOnlineCover);
+      const hadCoverRemoval = !hadCoverUpload && !hadOnlineCoverDownload && editRemoveCover;
+
       if (editCoverFile) {
         await uploadBookCover(editingBook.id, editCoverFile);
+      } else if (selectedOnlineCover) {
+        await downloadBookCoverFromUrl(editingBook.id, selectedOnlineCover.imageUrl);
       } else if (editRemoveCover) {
         await deleteBookCover(editingBook.id);
       }
-      const hadCoverUpload = Boolean(editCoverFile);
-      const hadCoverRemoval = !hadCoverUpload && editRemoveCover;
+
       setEditingBook(null);
       setEditCoverFile(null);
       setEditCoverPreviewUrl(null);
       setEditRemoveCover(false);
+      resetOnlineCoverPicker();
       showNotice(
         hadCoverUpload
           ? 'Updated book metadata and cover image.'
-          : hadCoverRemoval
-            ? 'Updated book metadata and cleared custom cover.'
-            : 'Updated book metadata.'
+          : hadOnlineCoverDownload
+            ? 'Updated book metadata and downloaded selected cover.'
+            : hadCoverRemoval
+              ? 'Updated book metadata and cleared custom cover.'
+              : 'Updated book metadata.'
       );
       await loadAdminData();
       onCatalogChanged();
@@ -3562,90 +3644,224 @@ export function AdminConsole({
               </button>
             </div>
             <form onSubmit={handleSaveBookEdit} className="p-5 sm:p-6 space-y-4 text-xs flex-1 min-h-0 overflow-y-auto overscroll-contain">
-              {/* Cover Image Preview & Upload */}
-              <div className="flex items-start gap-4 p-3 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-stone-900/40">
-                <div className="w-16 shrink-0">
-                  <BookCover
-                    title={editForm.title || editingBook.title}
-                    author={editForm.author || editingBook.author}
-                    format={editingBook.format}
-                    coverPath={
-                      editCoverPreviewUrl ||
-                      (editRemoveCover ? editingBook.fallbackCoverPath || '' : editingBook.coverPath)
-                    }
-                    fallbackCoverPath={editCoverPreviewUrl ? undefined : editingBook.fallbackCoverPath}
-                    className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-700"
-                  />
-                </div>
-                <div className="flex-1 min-w-0 space-y-2">
-                  <div>
-                    <p className="font-medium text-stone-800 dark:text-stone-100">Cover Image</p>
-                    <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                      {editingBook.format === 'epub'
-                        ? 'JPG, PNG, WebP, or GIF up to 10 MB. Falls back to the cover inside the EPUB if none is set.'
-                        : 'JPG, PNG, WebP, or GIF up to 10 MB.'}
-                    </p>
+              {/* Cover Image Preview, Upload & Online Lookup */}
+              <div className="p-3 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-stone-900/40 space-y-3">
+                <div className="flex items-start gap-4">
+                  <div className="w-16 shrink-0">
+                    <BookCover
+                      title={editForm.title || editingBook.title}
+                      author={editForm.author || editingBook.author}
+                      format={editingBook.format}
+                      coverPath={
+                        editCoverPreviewUrl ||
+                        selectedOnlineCover?.previewUrl ||
+                        selectedOnlineCover?.imageUrl ||
+                        (editRemoveCover ? editingBook.fallbackCoverPath || '' : editingBook.coverPath)
+                      }
+                      fallbackCoverPath={
+                        editCoverPreviewUrl || selectedOnlineCover
+                          ? undefined
+                          : editingBook.fallbackCoverPath
+                      }
+                      className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-700"
+                    />
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 font-medium cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{editCoverFile ? 'Choose Another' : 'Upload New Cover'}</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,image/gif"
-                        disabled={savingBookEdit}
-                        onChange={(e) => {
-                          const picked = e.target.files?.[0] || null;
-                          handleEditCoverSelect(picked);
-                          e.target.value = '';
-                        }}
-                        className="sr-only"
-                      />
-                    </label>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div>
+                      <p className="font-medium text-stone-800 dark:text-stone-100">Cover Image</p>
+                      <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                        {editingBook.format === 'epub'
+                          ? 'Upload an image (up to 10 MB) or search online by title and author. Falls back to the EPUB cover if none is set.'
+                          : 'Upload an image (up to 10 MB) or search online by title and author.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 font-medium cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{editCoverFile ? 'Choose Another' : 'Upload New Cover'}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          disabled={savingBookEdit || downloadingOnlineCover}
+                          onChange={(e) => {
+                            const picked = e.target.files?.[0] || null;
+                            handleEditCoverSelect(picked);
+                            e.target.value = '';
+                          }}
+                          className="sr-only"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={savingBookEdit || downloadingOnlineCover || searchingOnlineCovers}
+                        onClick={handleSearchOnlineCovers}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {searchingOnlineCovers ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Globe className="w-3.5 h-3.5" />
+                        )}
+                        <span>{searchingOnlineCovers ? 'Searching...' : 'Search Online Covers'}</span>
+                      </button>
+                      {editCoverFile && (
+                        <button
+                          type="button"
+                          disabled={savingBookEdit || downloadingOnlineCover}
+                          onClick={() => handleEditCoverSelect(null)}
+                          className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                        >
+                          Cancel Image
+                        </button>
+                      )}
+                      {!editCoverFile && !selectedOnlineCover && editingBook.hasCustomCover && !editRemoveCover && (
+                        <button
+                          type="button"
+                          disabled={savingBookEdit || downloadingOnlineCover}
+                          onClick={() => {
+                            setEditRemoveCover(true);
+                            setSelectedOnlineCover(null);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                        >
+                          {editingBook.format === 'epub' ? 'Use EPUB Cover' : 'Remove Cover'}
+                        </button>
+                      )}
+                      {!editCoverFile && !selectedOnlineCover && editRemoveCover && (
+                        <button
+                          type="button"
+                          disabled={savingBookEdit || downloadingOnlineCover}
+                          onClick={() => setEditRemoveCover(false)}
+                          className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-[#9A3412] dark:text-[#FDBA74] hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                        >
+                          Keep Existing Cover
+                        </button>
+                      )}
+                    </div>
                     {editCoverFile && (
-                      <button
-                        type="button"
-                        disabled={savingBookEdit}
-                        onClick={() => handleEditCoverSelect(null)}
-                        className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
-                      >
-                        Cancel Image
-                      </button>
+                      <p className="text-[11px] font-mono text-[#9A3412] dark:text-[#FDBA74] truncate">
+                        Selected: {editCoverFile.name} ({formatBytes(editCoverFile.size)})
+                      </p>
                     )}
-                    {!editCoverFile && editingBook.hasCustomCover && !editRemoveCover && (
-                      <button
-                        type="button"
-                        disabled={savingBookEdit}
-                        onClick={() => setEditRemoveCover(true)}
-                        className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
-                      >
-                        {editingBook.format === 'epub' ? 'Use EPUB Cover' : 'Remove Cover'}
-                      </button>
+                    {!editCoverFile && selectedOnlineCover && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={savingBookEdit || downloadingOnlineCover}
+                          onClick={handleApplySelectedOnlineCover}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#9A3412] hover:bg-[#7C2D12] text-white font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          {downloadingOnlineCover ? (
+                            <RefreshCw className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Download className="w-3 h-3" />
+                          )}
+                          <span>
+                            {downloadingOnlineCover ? 'Downloading Cover...' : 'Download & Use Selected Cover'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingBookEdit || downloadingOnlineCover}
+                          onClick={() => setSelectedOnlineCover(null)}
+                          className="px-2 py-1 rounded-md border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                        >
+                          Clear Choice
+                        </button>
+                        <span className="text-[11px] text-stone-500 dark:text-stone-400">
+                          From {selectedOnlineCover.source} (or applied on Save Changes)
+                        </span>
+                      </div>
                     )}
-                    {!editCoverFile && editRemoveCover && (
-                      <button
-                        type="button"
-                        disabled={savingBookEdit}
-                        onClick={() => setEditRemoveCover(false)}
-                        className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-[#9A3412] dark:text-[#FDBA74] hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
-                      >
-                        Keep Existing Cover
-                      </button>
+                    {!editCoverFile && !selectedOnlineCover && editRemoveCover && (
+                      <p className="text-[11px] text-[#9A3412] dark:text-[#FDBA74]">
+                        {editingBook.format === 'epub'
+                          ? 'Custom cover will be removed on save; displaying embedded EPUB cover fallback.'
+                          : 'Custom cover will be removed on save.'}
+                      </p>
                     )}
                   </div>
-                  {editCoverFile && (
-                    <p className="text-[11px] font-mono text-[#9A3412] dark:text-[#FDBA74] truncate">
-                      Selected: {editCoverFile.name} ({formatBytes(editCoverFile.size)})
-                    </p>
-                  )}
-                  {!editCoverFile && editRemoveCover && (
-                    <p className="text-[11px] text-[#9A3412] dark:text-[#FDBA74]">
-                      {editingBook.format === 'epub'
-                        ? 'Custom cover will be removed on save; displaying embedded EPUB cover fallback.'
-                        : 'Custom cover will be removed on save.'}
-                    </p>
-                  )}
                 </div>
+
+                {onlineCoverError && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-md px-2.5 py-1.5">
+                    {onlineCoverError}
+                  </p>
+                )}
+
+                {hasSearchedOnlineCovers && !searchingOnlineCovers && (() => {
+                  const visibleOptions = onlineCoverOptions.filter((opt) => !failedOnlineCoverIds[opt.id]);
+                  if (visibleOptions.length === 0) {
+                    return (
+                      <p className="text-[11px] text-stone-500 dark:text-stone-400 pt-1">
+                        No matching covers were found online for this title and author. Try adjusting the title or author fields above and searching again.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="space-y-2 pt-1 border-t border-stone-200/80 dark:border-stone-800">
+                      <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-stone-400">
+                        <span>Found {visibleOptions.length} cover option{visibleOptions.length === 1 ? '' : 's'} — click one to preview &amp; select</span>
+                        <button
+                          type="button"
+                          onClick={resetOnlineCoverPicker}
+                          className="text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer"
+                        >
+                          Hide results
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-56 overflow-y-auto pr-0.5">
+                        {visibleOptions.map((opt) => {
+                          const isSelected = selectedOnlineCover?.id === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              disabled={savingBookEdit || downloadingOnlineCover}
+                              onClick={() => {
+                                setEditCoverFile(null);
+                                setEditCoverPreviewUrl(null);
+                                setEditRemoveCover(false);
+                                setOnlineCoverError('');
+                                setSelectedOnlineCover(opt);
+                              }}
+                              title={`${opt.title} — ${opt.author} (${opt.source})`}
+                              className={`group text-left rounded-lg border p-1.5 transition cursor-pointer bg-white dark:bg-stone-900 ${
+                                isSelected
+                                  ? 'border-[#9A3412] ring-2 ring-[#9A3412]/30'
+                                  : 'border-stone-200 dark:border-stone-700 hover:border-stone-400 dark:hover:border-stone-500'
+                              }`}
+                            >
+                              <div className="relative aspect-[3/4] w-full rounded overflow-hidden bg-stone-100 dark:bg-stone-800 mb-1">
+                                <img
+                                  src={opt.previewUrl}
+                                  alt={`${opt.title} (${opt.source})`}
+                                  referrerPolicy="no-referrer"
+                                  loading="lazy"
+                                  onError={() =>
+                                    setFailedOnlineCoverIds((prev) => ({ ...prev, [opt.id]: true }))
+                                  }
+                                  className="w-full h-full object-cover"
+                                />
+                                {isSelected && (
+                                  <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-[#9A3412] text-white flex items-center justify-center shadow">
+                                    <Check className="w-3 h-3" />
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] font-medium text-stone-700 dark:text-stone-200 truncate">
+                                {opt.source}
+                              </p>
+                              <p className="text-[10px] text-stone-500 dark:text-stone-400 truncate">
+                                {opt.publishedYear ? `${opt.title} (${opt.publishedYear})` : opt.title}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div>

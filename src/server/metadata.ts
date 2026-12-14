@@ -1,11 +1,13 @@
 import crypto from 'crypto';
+import dns from 'dns/promises';
 import { XMLParser } from 'fast-xml-parser';
 import fs from 'fs';
 import JSZip from 'jszip';
+import net from 'net';
 import { parseFile, selectCover } from 'music-metadata';
 import path from 'path';
 import { PDFDocument } from 'pdf-lib';
-import { config, isPathInside } from './config.ts';
+import { config, isPathInside, sanitizeFilename } from './config.ts';
 import { logInfo, logWarn } from './logger.ts';
 
 export interface ExtractedMetadata {
@@ -746,43 +748,309 @@ export async function extractAudioChapters(
 
 const ALLOWED_COVER_HOSTS = new Set([
   'covers.openlibrary.org',
+  'books.google.com',
+  'books.googleusercontent.com',
   'www.gutenberg.org',
   'gutenberg.org',
   'archive.org',
   'www.archive.org',
   'librivox.org',
+  'www.librivox.org',
 ]);
 
 function isAllowedCoverHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
-  return ALLOWED_COVER_HOSTS.has(lower) || lower.endsWith('.archive.org') || lower.endsWith('.librivox.org');
+  return (
+    ALLOWED_COVER_HOSTS.has(lower) ||
+    lower.endsWith('.archive.org') ||
+    lower.endsWith('.librivox.org') ||
+    lower.endsWith('.gutenberg.org') ||
+    lower.endsWith('.googleusercontent.com')
+  );
+}
+
+function isPrivateOrDisallowedIp(ipRaw: string): boolean {
+  const ip = ipRaw.toLowerCase().trim();
+  if (!ip) return true;
+  if (ip === '::1' || ip === '::') return true;
+  if (ip.startsWith('::ffff:')) {
+    return isPrivateOrDisallowedIp(ip.slice(7));
+  }
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) {
+    return true;
+  }
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+  }
+  return false;
+}
+
+async function validateRemoteCoverUrl(urlString: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(urlString);
+    if (!['https:', 'http:'].includes(parsed.protocol)) return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return null;
+    if (net.isIP(host) && isPrivateOrDisallowedIp(host)) return null;
+    if (!isAllowedCoverHost(host)) return null;
+
+    try {
+      const resolved = await dns.lookup(host, { all: true });
+      if (!resolved.length || resolved.some((r) => isPrivateOrDisallowedIp(r.address))) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchValidatedRemoteCoverBytes(urlString: string): Promise<{
+  buffer: Buffer;
+  ext: SafeImageExtension;
+} | null> {
+  let currentUrl = urlString;
+  for (let hop = 0; hop <= 3; hop++) {
+    const validated = await validateRemoteCoverUrl(currentUrl);
+    if (!validated) return null;
+
+    const resp = await fetch(validated.toString(), {
+      signal: AbortSignal.timeout(7000),
+      redirect: 'manual',
+      headers: { 'User-Agent': 'FolioBookServer/1.2.0' },
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      if (!location) return null;
+      currentUrl = new URL(location, validated.toString()).toString();
+      continue;
+    }
+
+    if (!resp.ok) return null;
+    const lenHeader = Number(resp.headers.get('content-length') || 0);
+    if (lenHeader > 10 * 1024 * 1024) return null;
+
+    const arrayBuf = await resp.arrayBuffer();
+    if (arrayBuf.byteLength < 256 || arrayBuf.byteLength > 10 * 1024 * 1024) return null;
+
+    const buf = Buffer.from(arrayBuf);
+    const ext = detectSafeImageExtension(buf);
+    if (!ext) return null;
+    return { buffer: buf, ext };
+  }
+  return null;
+}
+
+export async function downloadBookCoverFromUrl(
+  urlString: string,
+  filenamePrefix = 'cover'
+): Promise<{ coverPath: string; buffer: Buffer; ext: SafeImageExtension } | null> {
+  try {
+    const fetched = await fetchValidatedRemoteCoverBytes(urlString);
+    if (!fetched) return null;
+    fs.mkdirSync(config.coversDir, { recursive: true });
+    const filename = sanitizeFilename(filenamePrefix, fetched.ext);
+    const dest = path.resolve(config.coversDir, filename);
+    if (!isPathInside(config.coversDir, dest)) return null;
+    fs.writeFileSync(dest, fetched.buffer);
+    return { coverPath: `/covers/${filename}`, buffer: fetched.buffer, ext: fetched.ext };
+  } catch {
+    return null;
+  }
 }
 
 export async function downloadCoverSafely(urlString: string): Promise<string> {
+  const saved = await downloadBookCoverFromUrl(urlString, 'cover');
+  return saved ? saved.coverPath : '';
+}
+
+export interface CoverSearchOption {
+  id: string;
+  source: 'Open Library' | 'Google Books' | 'Project Gutenberg';
+  title: string;
+  author: string;
+  publishedYear?: string;
+  previewUrl: string;
+  imageUrl: string;
+}
+
+function normalizeRemoteCoverUrlForProvider(rawUrl: string): string {
   try {
-    const parsed = new URL(urlString);
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'http:' && (parsed.hostname === 'books.google.com' || parsed.hostname === 'covers.openlibrary.org' || parsed.hostname.endsWith('.googleusercontent.com'))) {
+      parsed.protocol = 'https:';
+    }
     if (!['https:', 'http:'].includes(parsed.protocol)) return '';
     if (!isAllowedCoverHost(parsed.hostname)) return '';
-
-    const resp = await fetch(parsed.toString(), {
-      signal: AbortSignal.timeout(5000),
-      headers: { 'User-Agent': 'FolioBookServer/1.2.0' },
-    });
-    if (!resp.ok) return '';
-    const contentType = resp.headers.get('content-type') || '';
-    if (!contentType.startsWith('image/')) return '';
-    const arrayBuf = await resp.arrayBuffer();
-    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > 8 * 1024 * 1024) return '';
-
-    const ext = contentType.includes('png') ? '.png' : '.jpg';
-    const filename = `cover_${crypto.randomBytes(8).toString('hex')}${ext}`;
-    const dest = path.resolve(config.coversDir, filename);
-    if (!isPathInside(config.coversDir, dest)) return '';
-    fs.writeFileSync(dest, Buffer.from(arrayBuf));
-    return `/covers/${filename}`;
+    if (parsed.hostname === 'books.google.com') {
+      parsed.searchParams.delete('edge');
+    }
+    return parsed.toString();
   } catch {
     return '';
   }
+}
+
+export async function searchOnlineCoverOptions(input: {
+  title: string;
+  author?: string;
+}): Promise<CoverSearchOption[]> {
+  const title = String(input.title || '').trim().slice(0, 200);
+  const rawAuthor = String(input.author || '').trim().slice(0, 200);
+  const author = rawAuthor && rawAuthor.toLowerCase() !== 'unknown author' ? rawAuthor : '';
+  if (!title && !author) return [];
+
+  const options: CoverSearchOption[] = [];
+  const seenImageUrls = new Set<string>();
+  const addOption = (opt: CoverSearchOption) => {
+    if (!opt.imageUrl || !opt.previewUrl || seenImageUrls.has(opt.imageUrl)) return;
+    seenImageUrls.add(opt.imageUrl);
+    options.push(opt);
+  };
+
+  const openLibraryTask = (async () => {
+    const params = new URLSearchParams({
+      limit: '10',
+      fields: 'key,title,author_name,cover_i,first_publish_year,editions,editions.cover_i',
+    });
+    if (title) params.set('title', title);
+    if (author) params.set('author', author);
+
+    const data = await fetchJsonSafe<{
+      docs?: Array<{
+        key?: string;
+        title?: string;
+        author_name?: string[];
+        cover_i?: number;
+        first_publish_year?: number;
+        editions?: { docs?: Array<{ cover_i?: number }> };
+      }>;
+    }>(
+      `https://openlibrary.org/search.json?${params.toString()}`,
+      { 'User-Agent': 'FolioBookServer/1.2.0', Accept: 'application/json' },
+      5500
+    );
+
+    const seenCoverIds = new Set<number>();
+    for (const doc of data?.docs || []) {
+      const candidateIds: number[] = [];
+      if (typeof doc.cover_i === 'number' && doc.cover_i > 0) candidateIds.push(doc.cover_i);
+      for (const ed of doc.editions?.docs || []) {
+        if (typeof ed.cover_i === 'number' && ed.cover_i > 0) candidateIds.push(ed.cover_i);
+      }
+      for (const coverId of candidateIds) {
+        if (seenCoverIds.has(coverId)) continue;
+        seenCoverIds.add(coverId);
+        addOption({
+          id: `ol-${coverId}`,
+          source: 'Open Library',
+          title: String(doc.title || title || 'Untitled'),
+          author: doc.author_name?.[0] || author || 'Unknown Author',
+          publishedYear: doc.first_publish_year ? String(doc.first_publish_year) : undefined,
+          previewUrl: `https://covers.openlibrary.org/b/id/${coverId}-M.jpg?default=false`,
+          imageUrl: `https://covers.openlibrary.org/b/id/${coverId}-L.jpg?default=false`,
+        });
+      }
+    }
+  })();
+
+  const googleBooksTask = (async () => {
+    const queryParts: string[] = [];
+    if (title) queryParts.push(`intitle:${title}`);
+    if (author) queryParts.push(`inauthor:${author}`);
+    const q = queryParts.join(' ');
+    if (!q) return;
+
+    const data = await fetchJsonSafe<{
+      items?: Array<{
+        id?: string;
+        volumeInfo?: {
+          title?: string;
+          authors?: string[];
+          publishedDate?: string;
+          imageLinks?: {
+            extraLarge?: string;
+            large?: string;
+            medium?: string;
+            small?: string;
+            thumbnail?: string;
+            smallThumbnail?: string;
+          };
+        };
+      }>;
+    }>(
+      `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=12&printType=books`,
+      { 'User-Agent': 'FolioBookServer/1.2.0', Accept: 'application/json' },
+      5500
+    );
+
+    for (const item of data?.items || []) {
+      const links = item.volumeInfo?.imageLinks;
+      if (!links) continue;
+      const bestRaw =
+        links.extraLarge || links.large || links.medium || links.small || links.thumbnail || links.smallThumbnail || '';
+      const previewRaw = links.thumbnail || links.smallThumbnail || bestRaw;
+      const imageUrl = normalizeRemoteCoverUrlForProvider(bestRaw);
+      const previewUrl = normalizeRemoteCoverUrlForProvider(previewRaw);
+      if (!imageUrl || !previewUrl) continue;
+      const yearMatch = String(item.volumeInfo?.publishedDate || '').match(/\d{4}/);
+      addOption({
+        id: `gb-${item.id || options.length}`,
+        source: 'Google Books',
+        title: String(item.volumeInfo?.title || title || 'Untitled'),
+        author: item.volumeInfo?.authors?.[0] || author || 'Unknown Author',
+        publishedYear: yearMatch ? yearMatch[0] : undefined,
+        previewUrl,
+        imageUrl,
+      });
+    }
+  })();
+
+  const gutendexTask = (async () => {
+    const searchQuery = [title, author].filter(Boolean).join(' ').trim();
+    if (!searchQuery) return;
+    const data = await fetchJsonSafe<{
+      results?: Array<{
+        id: number;
+        title?: string;
+        authors?: Array<{ name: string }>;
+        formats?: Record<string, string>;
+      }>;
+    }>(
+      `https://gutendex.com/books?search=${encodeURIComponent(searchQuery)}`,
+      { 'User-Agent': 'FolioBookServer/1.2.0', Accept: 'application/json' },
+      5000
+    );
+    for (const item of (data?.results || []).slice(0, 5)) {
+      const rawImg = item.formats?.['image/jpeg'] || '';
+      const safeUrl = normalizeRemoteCoverUrlForProvider(rawImg);
+      if (!safeUrl) continue;
+      addOption({
+        id: `pg-${item.id}`,
+        source: 'Project Gutenberg',
+        title: String(item.title || title || 'Untitled'),
+        author: item.authors?.[0]?.name || author || 'Unknown Author',
+        previewUrl: safeUrl,
+        imageUrl: safeUrl,
+      });
+    }
+  })();
+
+  await Promise.allSettled([openLibraryTask, googleBooksTask, gutendexTask]);
+  return options.slice(0, 18);
 }
 
 const WIKIDATA_HEADERS = {
