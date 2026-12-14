@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getProgressScopeKey, OFFLINE_PROGRESS_EVENT } from '../offlineCache';
 
-const READING_METRICS_STORAGE_KEY = 'bookshelf_reading_metrics_v1';
+const READING_METRICS_STORAGE_PREFIX = 'bookshelf_reading_metrics_v2';
 const METRICS_UPDATED_EVENT = 'bookshelf-reading-metrics-updated';
+
+function getScopedMetricsStorageKey(): string {
+  return `${READING_METRICS_STORAGE_PREFIX}:${getProgressScopeKey()}`;
+}
 
 const DEFAULT_BASELINE_WPM = 230;
 const MIN_VALID_SPAN_SEC = 3.5;
@@ -50,7 +55,7 @@ function clampWpm(val: number): number {
 function loadMetricsStore(): ReadingMetricsStore {
   if (typeof window === 'undefined') return EMPTY_STORE;
   try {
-    const raw = window.localStorage.getItem(READING_METRICS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getScopedMetricsStorageKey());
     if (!raw) return EMPTY_STORE;
     const parsed = JSON.parse(raw) as Partial<ReadingMetricsStore>;
     const books: Record<number, BookReadingMetrics> = {};
@@ -92,7 +97,7 @@ function loadMetricsStore(): ReadingMetricsStore {
 function saveMetricsStore(store: ReadingMetricsStore): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(READING_METRICS_STORAGE_KEY, JSON.stringify(store));
+    window.localStorage.setItem(getScopedMetricsStorageKey(), JSON.stringify(store));
     window.dispatchEvent(new CustomEvent(METRICS_UPDATED_EVENT));
   } catch {
     // Ignore storage quota / private mode errors
@@ -171,7 +176,11 @@ export function useReadingMetrics(bookId: number, isPaused = false) {
   useEffect(() => {
     const onUpdated = () => setStore(loadMetricsStore());
     window.addEventListener(METRICS_UPDATED_EVENT, onUpdated);
-    return () => window.removeEventListener(METRICS_UPDATED_EVENT, onUpdated);
+    window.addEventListener(OFFLINE_PROGRESS_EVENT, onUpdated);
+    return () => {
+      window.removeEventListener(METRICS_UPDATED_EVENT, onUpdated);
+      window.removeEventListener(OFFLINE_PROGRESS_EVENT, onUpdated);
+    };
   }, []);
 
   const pauseActiveClock = useCallback(() => {

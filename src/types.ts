@@ -211,3 +211,14 @@ export interface DictionaryLookupResult {
   found: boolean;
 }
 
+export interface EpubBookmark {
+  id: number;
+  bookId: number;
+  cfi: string;
+  label: string;
+  chapter: string;
+  percentage: number;
+  createdAt: string;
+  pendingSync?: boolean;
+}
+

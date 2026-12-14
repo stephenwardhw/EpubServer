@@ -1,5 +1,5 @@
 import { BookOpen, Headphones } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { isAudiobookFormat, type BookFormat } from '../types';
 
 interface BookCoverProps {
@@ -12,6 +12,10 @@ interface BookCoverProps {
 
 export function BookCover({ title, author, format, coverPath, className = '' }: BookCoverProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [coverPath]);
 
   if (coverPath && !failed) {
     return (

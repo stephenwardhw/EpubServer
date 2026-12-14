@@ -85,6 +85,7 @@ export default function App() {
   const refreshMetaAndAuth = useCallback(async () => {
     try {
       const [m, a] = await Promise.all([fetchServerMeta(), fetchAuthStatus()]);
+      setLocalProgressUserId(a.user?.id ?? null);
       setMeta(m);
       setHasAdmin(a.hasAdmin);
       setUser(a.user);
@@ -92,10 +93,6 @@ export default function App() {
       // Ignore transient load error
     }
   }, []);
-
-  useEffect(() => {
-    refreshMetaAndAuth();
-  }, [refreshMetaAndAuth]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -112,6 +109,7 @@ export default function App() {
       .then((res) => {
         if (!active) return;
         if (res.user) {
+          setLocalProgressUserId(res.user.id);
           setUser(res.user);
           setHasAdmin(true);
         }
@@ -181,17 +179,17 @@ export default function App() {
   useEffect(() => {
     let bannerTimer: number | null = null;
     const syncPending = async () => {
+      await refreshMetaAndAuth();
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       const flushed = await flushQueuedOfflineProgress();
       if (flushed > 0) {
         setRefreshSignal((s) => s + 1);
         setSyncBannerMessage(
-          `Back online — synced reading progress for ${flushed} ${flushed === 1 ? 'book' : 'books'}.`
+          `Back online — synced reading updates for ${flushed} ${flushed === 1 ? 'item' : 'items'}.`
         );
         if (bannerTimer) window.clearTimeout(bannerTimer);
         bannerTimer = window.setTimeout(() => setSyncBannerMessage(''), 4500);
       }
-      void refreshMetaAndAuth();
     };
 
     void syncPending();
@@ -201,6 +199,20 @@ export default function App() {
       if (bannerTimer) window.clearTimeout(bannerTimer);
     };
   }, [refreshMetaAndAuth]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    let cancelled = false;
+    void flushQueuedOfflineProgress().then((flushed) => {
+      if (!cancelled && flushed > 0) {
+        setRefreshSignal((s) => s + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   const navigate = (nextRoute: 'library' | 'admin') => {
     setRoute(nextRoute);
@@ -218,7 +230,9 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    setActiveBook(null);
     await logoutAccount();
+    setLocalProgressUserId(null);
     setUser(null);
     if (route === 'admin') {
       navigate('library');
@@ -363,12 +377,14 @@ export default function App() {
           reason={authReason}
           initialError={authInitialError}
           onSuccess={(loggedUser) => {
+            setLocalProgressUserId(loggedUser.id);
             setUser(loggedUser);
             setHasAdmin(true);
             setAuthReason('');
             setAuthInitialError('');
             setAuthModalMode(null);
             setRefreshSignal((s) => s + 1);
+            void refreshMetaAndAuth();
           }}
           onClose={() => {
             setAuthReason('');

@@ -1,5 +1,6 @@
-import ePub, { type Book as EpubJsBook, type NavItem, type Rendition } from 'epubjs';
+import ePub, { EpubCFI, type Book as EpubJsBook, type NavItem, type Rendition } from 'epubjs';
 import {
+  Bookmark,
   BookOpen,
   Check,
   CheckCircle2,
@@ -19,13 +20,25 @@ import {
   Search,
   SlidersHorizontal,
   Sun,
+  Trash2,
   Type,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { downloadBookFile, fetchBookBinary, lookupDictionaryWord, saveReadingProgress, setBookReadStatus } from '../api';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  createEpubBookmark,
+  deleteEpubBookmark,
+  downloadBookFile,
+  fetchBookBinary,
+  fetchEpubBookmarks,
+  lookupDictionaryWord,
+  saveReadingProgress,
+  setBookReadStatus,
+} from '../api';
 import {
   loadCachedEpubLocations,
+  OFFLINE_PROGRESS_EVENT,
+  readLocalEpubBookmarks,
   recordLastOpenedEpubId,
   recordLocalReadingProgress,
   resolveEffectiveBookProgress,
@@ -40,7 +53,7 @@ import {
 } from '../hooks/useReaderDisplaySettings';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { countWordsInText, formatRemainingDuration, useReadingMetrics } from '../hooks/useReadingMetrics';
-import type { Book, DictionaryLookupResult } from '../types';
+import type { Book, DictionaryLookupResult, EpubBookmark } from '../types';
 
 interface EpubReaderModalProps {
   book: Book;
@@ -778,6 +791,28 @@ function getRenditionContents(
   return raw ? [raw as { window?: Window; document?: Document; sectionIndex?: number }] : [];
 }
 
+function isCfiOnVisiblePage(bookmarkCfi: string, startCfi: string, endCfi: string): boolean {
+  if (!bookmarkCfi || !startCfi) return false;
+  if (bookmarkCfi === startCfi || bookmarkCfi === endCfi) return true;
+  try {
+    const cmp = new EpubCFI();
+    const afterStart = cmp.compare(bookmarkCfi, startCfi) >= 0;
+    const beforeEnd = !endCfi || cmp.compare(bookmarkCfi, endCfi) <= 0;
+    return afterStart && beforeEnd;
+  } catch {
+    return false;
+  }
+}
+
+function formatBookmarkDate(iso: string): string {
+  const parsed = Date.parse(iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`);
+  if (!Number.isFinite(parsed)) return '';
+  return new Date(parsed).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
 export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressUpdated }: EpubReaderModalProps) {
   const initialSettings = useRef<ReaderTypographySettings>(loadSavedSettings()).current;
 
@@ -800,7 +835,19 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   const [error, setError] = useState('');
   const [toc, setToc] = useState<NavItem[]>([]);
   const [showToc, setShowToc] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'toc' | 'bookmarks'>('toc');
   const [showSettings, setShowSettings] = useState(false);
+
+  // Per-user EPUB bookmarks state
+  const [bookmarks, setBookmarks] = useState<EpubBookmark[]>(() => readLocalEpubBookmarks(book.id));
+  const [currentRange, setCurrentRange] = useState<{ startCfi: string; endCfi: string }>({
+    startCfi: '',
+    endCfi: '',
+  });
+  const [bookmarkNoteInput, setBookmarkNoteInput] = useState('');
+  const [savingBookmark, setSavingBookmark] = useState(false);
+  const [bookmarkToast, setBookmarkToast] = useState('');
+  const bookmarkToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [theme, setTheme] = useState<ReaderTheme>(initialSettings.theme);
   const [fontFamily, setFontFamily] = useState<ReaderFontFamily>(initialSettings.fontFamily);
@@ -862,12 +909,191 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   resetActiveClockRef.current = resetActiveClock;
 
   useEffect(() => {
-    if (showToc && activeTocButtonRef.current) {
+    if (showToc && drawerTab === 'toc' && activeTocButtonRef.current) {
       requestAnimationFrame(() => {
         activeTocButtonRef.current?.scrollIntoView({ block: 'nearest' });
       });
     }
-  }, [showToc, currentChapterHref]);
+  }, [showToc, drawerTab, currentChapterHref]);
+
+  const showBookmarkToast = useCallback((msg: string) => {
+    if (bookmarkToastTimerRef.current) {
+      clearTimeout(bookmarkToastTimerRef.current);
+    }
+    setBookmarkToast(msg);
+    bookmarkToastTimerRef.current = setTimeout(() => {
+      setBookmarkToast('');
+      bookmarkToastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (bookmarkToastTimerRef.current) {
+        clearTimeout(bookmarkToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setBookmarks(readLocalEpubBookmarks(book.id));
+    fetchEpubBookmarks(book.id, isSignedIn)
+      .then((list) => {
+        if (active) setBookmarks(list);
+      })
+      .catch(() => {});
+
+    const onSyncChange = () => {
+      if (active) setBookmarks(readLocalEpubBookmarks(book.id));
+    };
+    window.addEventListener(OFFLINE_PROGRESS_EVENT, onSyncChange);
+    return () => {
+      active = false;
+      window.removeEventListener(OFFLINE_PROGRESS_EVENT, onSyncChange);
+    };
+  }, [book.id, isSignedIn]);
+
+  const sortedBookmarks = useMemo(() => {
+    return [...bookmarks].sort((a, b) => {
+      try {
+        const cmp = new EpubCFI().compare(a.cfi, b.cfi);
+        if (cmp !== 0) return cmp;
+      } catch {
+        // Fallback to percentage order
+      }
+      if (a.percentage !== b.percentage) return a.percentage - b.percentage;
+      return b.id - a.id;
+    });
+  }, [bookmarks]);
+
+  const activePageBookmarks = useMemo(() => {
+    const startCfi = currentRange.startCfi || latestProgressRef.current?.cfi || '';
+    const endCfi = currentRange.endCfi || startCfi;
+    if (!startCfi) return [];
+    return sortedBookmarks.filter((bm) => isCfiOnVisiblePage(bm.cfi, startCfi, endCfi));
+  }, [sortedBookmarks, currentRange.startCfi, currentRange.endCfi]);
+
+  const isCurrentPageBookmarked = activePageBookmarks.length > 0;
+
+  const resolveCurrentCfiAndPct = useCallback(() => {
+    let cfi = currentRange.startCfi || latestProgressRef.current?.cfi || '';
+    let pct = progressPct;
+    try {
+      const rendition = renditionRef.current;
+      const mountedBook = epubBookRef.current;
+      const rawLoc = rendition?.currentLocation?.() as unknown as RenditionLocationLike | Promise<RenditionLocationLike> | null;
+      if (rawLoc && typeof (rawLoc as Promise<unknown>).then !== 'function') {
+        const syncLoc = rawLoc as RenditionLocationLike;
+        const liveCfi = syncLoc?.start?.cfi || '';
+        if (liveCfi && mountedBook) {
+          cfi = liveCfi;
+          pct = computeEpubPercentage(
+            mountedBook,
+            liveCfi,
+            syncLoc?.start?.href || '',
+            syncLoc?.start?.percentage
+          );
+        }
+      }
+    } catch {
+      // Use state fallback
+    }
+    return { cfi, pct };
+  }, [currentRange.startCfi, progressPct]);
+
+  const handleToggleCurrentBookmark = useCallback(async () => {
+    if (savingBookmark || loading || error) return;
+    const { cfi, pct } = resolveCurrentCfiAndPct();
+    if (!cfi) return;
+    setSavingBookmark(true);
+    try {
+      if (activePageBookmarks.length > 0) {
+        let nextList = bookmarks;
+        for (const bm of activePageBookmarks) {
+          nextList = await deleteEpubBookmark(book.id, bm.id, isSignedInRef.current);
+        }
+        setBookmarks(nextList);
+        showBookmarkToast('Bookmark removed');
+      } else {
+        const defaultLabel = currentChapter
+          ? chapterLocation
+            ? `${currentChapter} · Page ${chapterLocation.page}`
+            : currentChapter
+          : `Location (${pct}%)`;
+        const created = await createEpubBookmark(
+          book.id,
+          {
+            cfi,
+            label: defaultLabel,
+            chapter: currentChapter || '',
+            percentage: pct,
+          },
+          isSignedInRef.current
+        );
+        setBookmarks((prev) => [created, ...prev.filter((b) => b.id !== created.id && b.cfi !== created.cfi)]);
+        showBookmarkToast('Page bookmarked');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update bookmark.');
+    } finally {
+      setSavingBookmark(false);
+    }
+  }, [
+    savingBookmark,
+    loading,
+    error,
+    resolveCurrentCfiAndPct,
+    activePageBookmarks,
+    bookmarks,
+    book.id,
+    currentChapter,
+    chapterLocation,
+    showBookmarkToast,
+  ]);
+
+  const handleSaveCustomBookmark = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingBookmark || loading || error) return;
+    const { cfi, pct } = resolveCurrentCfiAndPct();
+    if (!cfi) return;
+    setSavingBookmark(true);
+    try {
+      const customNote = bookmarkNoteInput.trim();
+      const fallbackLabel = currentChapter
+        ? chapterLocation
+          ? `${currentChapter} · Page ${chapterLocation.page}`
+          : currentChapter
+        : `Location (${pct}%)`;
+      const created = await createEpubBookmark(
+        book.id,
+        {
+          cfi,
+          label: customNote || fallbackLabel,
+          chapter: currentChapter || '',
+          percentage: pct,
+        },
+        isSignedInRef.current
+      );
+      setBookmarks((prev) => [created, ...prev.filter((b) => b.id !== created.id && b.cfi !== created.cfi)]);
+      setBookmarkNoteInput('');
+      showBookmarkToast('Bookmark saved');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save bookmark.');
+    } finally {
+      setSavingBookmark(false);
+    }
+  };
+
+  const handleDeleteBookmarkById = async (bookmarkId: number) => {
+    try {
+      const next = await deleteEpubBookmark(book.id, bookmarkId, isSignedInRef.current);
+      setBookmarks(next);
+      showBookmarkToast('Bookmark deleted');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete bookmark.');
+    }
+  };
 
   // Word selection & Web Dictionary lookup state
   const [selectionMenu, setSelectionMenu] = useState<SelectionMenuState | null>(null);
@@ -1659,6 +1885,9 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           if (!mountedBook) return;
           const cfi = location?.start?.cfi || '';
           const endCfi = location?.end?.cfi || cfi;
+          if (cfi) {
+            setCurrentRange({ startCfi: cfi, endCfi });
+          }
           const href = location?.start?.href || '';
           const sectionIndex = typeof location?.start?.index === 'number' ? location.start.index : -1;
           const pct = computeEpubPercentage(mountedBook, cfi, href, location?.start?.percentage);
@@ -1900,6 +2129,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         const settledCfi = settledLoc?.start?.cfi || targetInitialLocation || '';
         const settledEndCfi = settledLoc?.end?.cfi || settledCfi;
         if (settledCfi && mountedBook) {
+          setCurrentRange({ startCfi: settledCfi, endCfi: settledEndCfi });
           const settledPct = computeEpubPercentage(
             mountedBook,
             settledCfi,
@@ -3181,10 +3411,16 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               dismissSelectionMenu();
               setShowToc((v) => !v);
             }}
-            className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-            title="Table of Contents"
+            className="relative p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            title="Contents & Bookmarks"
+            aria-label="Toggle contents and bookmarks drawer"
           >
             <List className="w-4 h-4" />
+            {sortedBookmarks.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#9A3412] text-white text-[9px] font-mono leading-[14px] text-center">
+                {sortedBookmarks.length > 99 ? '99+' : sortedBookmarks.length}
+              </span>
+            )}
           </button>
           <div className="min-w-0">
             <h2 className="font-serif text-sm md:text-base font-medium truncate">{book.title}</h2>
@@ -3246,6 +3482,24 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             ))}
           </div>
 
+          {/* Bookmark Current Page Toggle */}
+          <button
+            type="button"
+            disabled={loading || Boolean(error) || savingBookmark}
+            onClick={() => void handleToggleCurrentBookmark()}
+            aria-pressed={isCurrentPageBookmarked}
+            title={isCurrentPageBookmarked ? 'Remove bookmark on this page' : 'Bookmark this page'}
+            aria-label={isCurrentPageBookmarked ? 'Remove bookmark on this page' : 'Bookmark this page'}
+            className={`px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-45 ${
+              isCurrentPageBookmarked
+                ? 'bg-[#9A3412] text-white border-[#9A3412] hover:bg-[#7C2D12]'
+                : 'border-current/20 hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <Bookmark className={`w-3.5 h-3.5 shrink-0 ${isCurrentPageBookmarked ? 'fill-current' : ''}`} />
+            <span className="hidden lg:inline">{isCurrentPageBookmarked ? 'Bookmarked' : 'Bookmark'}</span>
+          </button>
+
           {/* Mark Read / Unread Toggle */}
           <button
             type="button"
@@ -3273,11 +3527,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
               dismissSelectionMenu();
               setShowSettings(true);
             }}
-            className="px-2.5 py-1.5 text-xs font-medium border border-current/20 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-2 sm:px-2.5 py-1.5 text-xs font-medium border border-current/20 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             title="Typography & Display Settings"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Settings</span>
+            <span className="hidden sm:inline">Settings</span>
           </button>
 
           <button
@@ -3310,44 +3564,186 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       <div className="relative flex-1 min-h-0 min-w-0 flex overflow-hidden">
         {showToc && (
           <aside
-            className={`absolute inset-y-0 left-0 z-30 w-72 max-w-[85vw] shadow-xl md:static md:shadow-none border-r border-stone-300/60 dark:border-stone-700/60 overflow-y-auto overscroll-contain p-4 shrink-0 ${themeCfg.container}`}
+            className={`absolute inset-y-0 left-0 z-30 w-80 max-w-[88vw] shadow-xl md:static md:shadow-none border-r border-stone-300/60 dark:border-stone-700/60 flex flex-col overflow-hidden shrink-0 ${themeCfg.container}`}
           >
-            <div className="text-xs font-mono uppercase tracking-wider opacity-60 mb-3">Contents</div>
-            {toc.length === 0 ? (
-              <p className="text-sm opacity-65">No chapter index embedded in this EPUB.</p>
-            ) : (
-              <ul className="space-y-1">
-                {flattenTocItems(toc).map(({ item, depth, key }) => {
-                  const isActiveChapter = Boolean(currentChapterHref && item.href === currentChapterHref);
-                  return (
-                    <li key={key}>
+            <div className="p-3 border-b border-current/15 flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDrawerTab('toc')}
+                className={`flex-1 py-1.5 px-2.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                  drawerTab === 'toc'
+                    ? 'bg-[#9A3412] text-white'
+                    : 'hover:bg-black/5 dark:hover:bg-white/10 opacity-75'
+                }`}
+              >
+                Contents
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab('bookmarks')}
+                className={`flex-1 py-1.5 px-2.5 text-xs font-medium rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                  drawerTab === 'bookmarks'
+                    ? 'bg-[#9A3412] text-white'
+                    : 'hover:bg-black/5 dark:hover:bg-white/10 opacity-75'
+                }`}
+              >
+                <Bookmark className="w-3 h-3" />
+                <span>Bookmarks ({sortedBookmarks.length})</span>
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4">
+              {drawerTab === 'toc' ? (
+                toc.length === 0 ? (
+                  <p className="text-sm opacity-65">No chapter index embedded in this EPUB.</p>
+                ) : (
+                  <ul className="space-y-1">
+                    {flattenTocItems(toc).map(({ item, depth, key }) => {
+                      const isActiveChapter = Boolean(currentChapterHref && item.href === currentChapterHref);
+                      return (
+                        <li key={key}>
+                          <button
+                            ref={isActiveChapter ? activeTocButtonRef : undefined}
+                            type="button"
+                            aria-current={isActiveChapter ? 'location' : undefined}
+                            onClick={() => {
+                              userHasNavigatedRef.current = true;
+                              pendingJumpResetRef.current = true;
+                              renditionRef.current?.display(item.href);
+                              setShowToc(false);
+                            }}
+                            className={`w-full text-left py-2 pr-2.5 text-sm rounded-lg transition-colors cursor-pointer truncate ${
+                              depth === 0 ? 'pl-2.5' : depth === 1 ? 'pl-5' : 'pl-8'
+                            } ${
+                              isActiveChapter
+                                ? theme === 'night'
+                                  ? 'bg-[#9A3412]/30 text-[#FDBA74] border-l-2 border-[#FDBA74] font-semibold'
+                                  : 'bg-[#9A3412]/12 text-[#9A3412] border-l-2 border-[#9A3412] font-semibold'
+                                : 'hover:bg-black/5 dark:hover:bg-white/10'
+                            }`}
+                          >
+                            {item.label.trim()}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )
+              ) : (
+                <div className="space-y-4">
+                  <form onSubmit={handleSaveCustomBookmark} className="space-y-2 pb-3 border-b border-current/15">
+                    <label htmlFor="epub-bookmark-note" className="block text-[11px] font-mono uppercase tracking-wider opacity-70">
+                      Add Bookmark at Current Page
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        id="epub-bookmark-note"
+                        type="text"
+                        maxLength={240}
+                        value={bookmarkNoteInput}
+                        onChange={(e) => setBookmarkNoteInput(e.target.value)}
+                        placeholder={currentChapter ? `Note for ${currentChapter}...` : 'Optional label or note...'}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-current/20 bg-transparent focus:outline-none focus:ring-2 focus:ring-[#9A3412]"
+                      />
                       <button
-                        ref={isActiveChapter ? activeTocButtonRef : undefined}
-                        type="button"
-                        aria-current={isActiveChapter ? 'location' : undefined}
-                        onClick={() => {
-                          userHasNavigatedRef.current = true;
-                          pendingJumpResetRef.current = true;
-                          renditionRef.current?.display(item.href);
-                          setShowToc(false);
-                        }}
-                        className={`w-full text-left py-2 pr-2.5 text-sm rounded-lg transition-colors cursor-pointer truncate ${
-                          depth === 0 ? 'pl-2.5' : depth === 1 ? 'pl-5' : 'pl-8'
-                        } ${
-                          isActiveChapter
-                            ? theme === 'night'
-                              ? 'bg-[#9A3412]/30 text-[#FDBA74] border-l-2 border-[#FDBA74] font-semibold'
-                              : 'bg-[#9A3412]/12 text-[#9A3412] border-l-2 border-[#9A3412] font-semibold'
-                            : 'hover:bg-black/5 dark:hover:bg-white/10'
-                        }`}
+                        type="submit"
+                        disabled={savingBookmark || loading || Boolean(error)}
+                        className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-45 cursor-pointer shrink-0"
                       >
-                        {item.label.trim()}
+                        Save
                       </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+                    </div>
+                  </form>
+
+                  {sortedBookmarks.length === 0 ? (
+                    <div className="py-6 text-center space-y-1.5">
+                      <Bookmark className="w-6 h-6 mx-auto opacity-35" />
+                      <p className="text-sm font-medium opacity-80">No bookmarks yet</p>
+                      <p className="text-xs opacity-60 leading-relaxed">
+                        Tap the Bookmark icon in the toolbar or save a note above to mark places you want to revisit.
+                      </p>
+                    </div>
+                  ) : (
+                    <ul className="space-y-2">
+                      {sortedBookmarks.map((bm) => {
+                        const onThisPage = isCfiOnVisiblePage(
+                          bm.cfi,
+                          currentRange.startCfi || latestProgressRef.current?.cfi || '',
+                          currentRange.endCfi || currentRange.startCfi || ''
+                        );
+                        const formattedDate = formatBookmarkDate(bm.createdAt);
+                        return (
+                          <li
+                            key={bm.id}
+                            className={`rounded-lg border transition-colors flex items-stretch gap-1 ${
+                              onThisPage
+                                ? theme === 'night'
+                                  ? 'border-[#FDBA74]/60 bg-[#9A3412]/20'
+                                  : 'border-[#9A3412]/50 bg-[#9A3412]/8'
+                                : 'border-current/15 hover:bg-black/5 dark:hover:bg-white/5'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                userHasNavigatedRef.current = true;
+                                pendingJumpResetRef.current = true;
+                                void renditionRef.current?.display(bm.cfi);
+                                if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                                  setShowToc(false);
+                                }
+                              }}
+                              className="flex-1 min-w-0 text-left px-3 py-2.5 cursor-pointer space-y-1"
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <Bookmark
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    onThisPage ? 'text-[#9A3412] dark:text-[#FDBA74] fill-current' : 'opacity-65'
+                                  }`}
+                                />
+                                <span className="text-xs font-medium truncate">
+                                  {bm.label || bm.chapter || `Location (${bm.percentage}%)`}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[11px] opacity-65 font-mono tabular-nums flex-wrap">
+                                <span>{bm.percentage}%</span>
+                                {bm.chapter && bm.label !== bm.chapter && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-sans truncate max-w-[10rem]">{bm.chapter}</span>
+                                  </>
+                                )}
+                                {formattedDate && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{formattedDate}</span>
+                                  </>
+                                )}
+                                {bm.pendingSync && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="text-amber-700 dark:text-amber-400">Queued</span>
+                                  </>
+                                )}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteBookmarkById(bm.id)}
+                              title="Delete bookmark"
+                              aria-label={`Delete bookmark ${bm.label || bm.chapter || `${bm.percentage}%`}`}
+                              className="px-2.5 flex items-center justify-center text-current/50 hover:text-red-600 dark:hover:text-red-400 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
           </aside>
         )}
 
@@ -3503,6 +3899,33 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                     Download EPUB Instead
                   </button>
                 )}
+              </div>
+            )}
+
+            {/* Active page corner bookmark ribbon */}
+            {isCurrentPageBookmarked && !loading && !error && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 right-4 sm:right-6 z-20"
+              >
+                <Bookmark className="w-5 h-6 text-[#9A3412] fill-[#9A3412] drop-shadow-xs" />
+              </div>
+            )}
+
+            {/* Bookmark confirmation toast */}
+            {bookmarkToast && (
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDrawerTab('bookmarks');
+                  setShowToc(true);
+                  setBookmarkToast('');
+                }}
+                className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1.5 rounded-lg bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917] text-xs font-medium shadow-lg flex items-center gap-2 cursor-pointer"
+              >
+                <Bookmark className="w-3.5 h-3.5 text-[#FDBA74] dark:text-[#9A3412] fill-current" />
+                <span>{bookmarkToast}</span>
+                <span className="opacity-70 underline">View all</span>
               </div>
             )}
 

@@ -1,29 +1,42 @@
 import {
   API_CACHE_NAME,
+  addLocalEpubBookmark,
   applyPendingOfflineProgressToBooks,
   cacheCurrentBookExplicitly,
   canonicalContentUrl,
   clearLocalReadingProgress,
   clearOfflineAuthStatus,
+  clearOfflineBookmarkCreate,
+  clearOfflineBookmarkDelete,
   clearQueuedOfflineProgress,
+  deleteLocalEpubBookmark,
   fetchBookBinaryWithCache,
   filterOfflineCatalog,
   getCachedBookContentResponse,
   prefetchAudioBookInBackground,
   prefetchBookMediaInBackground,
+  queueOfflineBookmarkCreate,
+  queueOfflineBookmarkDelete,
   queueOfflineProgress,
+  readLocalEpubBookmarks,
   readOfflineAudioChapters,
   readOfflineAuthStatus,
+  readOfflineBookmarkQueue,
   readOfflineCatalog,
   readOfflineMeta,
   readPendingProgressMap,
   recordLocalBookReadStatus,
   recordLocalReadingProgress,
+  recordOfflineProgressDeletion,
+  replaceLocalEpubBookmark,
+  saveLocalEpubBookmarks,
   saveOfflineAudioChapters,
   saveOfflineAuthStatus,
   saveOfflineCatalog,
   saveOfflineMeta,
   scheduleCurrentMediaPrefetch,
+  setLocalProgressUserId,
+  updateOfflineCatalogBookProgress,
 } from './offlineCache';
 import {
   AUDIOBOOK_FORMATS,
@@ -33,6 +46,7 @@ import {
   type Book,
   type DictionaryLookupResult,
   type DuplicateGroup,
+  type EpubBookmark,
   type FacetItem,
   type InternetBookResult,
   type ScanLog,
@@ -112,7 +126,10 @@ export async function fetchAuthStatus(): Promise<{
 }> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     const cached = readOfflineAuthStatus();
-    if (cached) return cached;
+    if (cached) {
+      setLocalProgressUserId(cached.user?.id ?? null);
+      return cached;
+    }
   }
   try {
     const status = await apiRequest<{
@@ -122,11 +139,15 @@ export async function fetchAuthStatus(): Promise<{
       smtpConfigured: boolean;
       user: User | null;
     }>('/api/auth/status');
+    setLocalProgressUserId(status.user?.id ?? null);
     saveOfflineAuthStatus(status);
     return status;
   } catch (err) {
     const cached = readOfflineAuthStatus();
-    if (cached) return cached;
+    if (cached) {
+      setLocalProgressUserId(cached.user?.id ?? null);
+      return cached;
+    }
     throw err;
   }
 }
@@ -141,6 +162,7 @@ export async function setupInitialAdmin(input: {
     body: JSON.stringify(input),
   });
   setAuthToken(res.token);
+  setLocalProgressUserId(res.user.id);
   return res;
 }
 
@@ -168,6 +190,9 @@ export async function registerReader(input: {
   if (res.token) {
     setAuthToken(res.token);
   }
+  if (res.user && res.token) {
+    setLocalProgressUserId(res.user.id);
+  }
   return res;
 }
 
@@ -193,6 +218,9 @@ export async function verifyEmailToken(token: string): Promise<{
   if (res.token) {
     setAuthToken(res.token);
   }
+  if (res.user && res.token) {
+    setLocalProgressUserId(res.user.id);
+  }
   return res;
 }
 
@@ -205,12 +233,14 @@ export async function loginAccount(input: {
     body: JSON.stringify(input),
   });
   setAuthToken(res.token);
+  setLocalProgressUserId(res.user.id);
   return res;
 }
 
 export async function logoutAccount(): Promise<void> {
   setAuthToken(null);
   clearOfflineAuthStatus();
+  setLocalProgressUserId(null);
   try {
     await apiRequest('/api/auth/logout', { method: 'POST' });
   } catch {
@@ -508,11 +538,19 @@ export async function setBookReadStatus(
 export async function flushQueuedOfflineProgress(): Promise<number> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
   const entries = Object.values(readPendingProgressMap());
-  if (entries.length === 0) return 0;
+  const bmQueue = readOfflineBookmarkQueue();
+  if (entries.length === 0 && bmQueue.deletes.length === 0 && bmQueue.creates.length === 0) return 0;
 
   let flushed = 0;
   for (const entry of entries) {
     try {
+      if (entry.deleted) {
+        await apiRequest(`/api/books/${entry.bookId}/progress`, { method: 'DELETE' });
+        clearQueuedOfflineProgress(entry.bookId);
+        clearLocalReadingProgress(entry.bookId);
+        flushed += 1;
+        continue;
+      }
       if (entry.location) {
         await apiRequest(`/api/books/${entry.bookId}/progress`, {
           method: 'POST',
@@ -539,6 +577,48 @@ export async function flushQueuedOfflineProgress(): Promise<number> {
       }
     }
   }
+
+  for (const del of bmQueue.deletes) {
+    try {
+      await apiRequest(`/api/books/${del.bookId}/bookmarks/${del.bookmarkId}`, {
+        method: 'DELETE',
+      });
+      clearOfflineBookmarkDelete(del.bookId, del.bookmarkId);
+      flushed += 1;
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403 || status === 404) {
+        clearOfflineBookmarkDelete(del.bookId, del.bookmarkId);
+      } else {
+        break;
+      }
+    }
+  }
+
+  for (const bm of bmQueue.creates) {
+    try {
+      const res = await apiRequest<{ bookmark: EpubBookmark }>(`/api/books/${bm.bookId}/bookmarks`, {
+        method: 'POST',
+        body: JSON.stringify({
+          cfi: bm.cfi,
+          label: bm.label,
+          chapter: bm.chapter,
+          percentage: bm.percentage,
+        }),
+      });
+      clearOfflineBookmarkCreate(bm.bookId, bm.id);
+      replaceLocalEpubBookmark(bm.bookId, bm.id, res.bookmark);
+      flushed += 1;
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 400 || status === 401 || status === 403 || status === 404) {
+        clearOfflineBookmarkCreate(bm.bookId, bm.id);
+      } else {
+        break;
+      }
+    }
+  }
+
   return flushed;
 }
 
@@ -547,9 +627,143 @@ export async function cacheBookForOffline(book: Book, signal?: AbortSignal): Pro
 }
 
 export async function clearReadingProgress(bookId: number): Promise<void> {
-  clearQueuedOfflineProgress(bookId);
-  clearLocalReadingProgress(bookId);
-  await apiRequest(`/api/books/${bookId}/progress`, { method: 'DELETE' });
+  updateOfflineCatalogBookProgress(bookId, null);
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    recordOfflineProgressDeletion(bookId);
+    return;
+  }
+  try {
+    await apiRequest(`/api/books/${bookId}/progress`, { method: 'DELETE' });
+    clearQueuedOfflineProgress(bookId);
+    clearLocalReadingProgress(bookId);
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 401 || status === 403) {
+      clearQueuedOfflineProgress(bookId);
+      clearLocalReadingProgress(bookId);
+      return;
+    }
+    if (status === 404) throw err;
+    recordOfflineProgressDeletion(bookId);
+  }
+}
+
+export async function fetchEpubBookmarks(
+  bookId: number,
+  isSignedIn = Boolean(authToken)
+): Promise<EpubBookmark[]> {
+  const local = readLocalEpubBookmarks(bookId);
+  if (!isSignedIn || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return local;
+  }
+  try {
+    const res = await apiRequest<{ bookmarks: EpubBookmark[] }>(`/api/books/${bookId}/bookmarks`);
+    const queue = readOfflineBookmarkQueue();
+    const deletedIds = new Set(
+      queue.deletes.filter((d) => d.bookId === bookId).map((d) => d.bookmarkId)
+    );
+    const pendingCreates = queue.creates.filter((b) => b.bookId === bookId);
+    const serverFiltered = (res.bookmarks || []).filter((b) => !deletedIds.has(b.id));
+    const serverCfis = new Set(serverFiltered.map((b) => b.cfi));
+    const merged = [
+      ...pendingCreates.filter((b) => !serverCfis.has(b.cfi)),
+      ...serverFiltered,
+    ];
+    saveLocalEpubBookmarks(bookId, merged);
+    return merged;
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 401 || status === 403) {
+      return local;
+    }
+    return local;
+  }
+}
+
+export async function createEpubBookmark(
+  bookId: number,
+  input: { cfi: string; label?: string; chapter?: string; percentage?: number },
+  isSignedIn = Boolean(authToken)
+): Promise<EpubBookmark> {
+  const cleanCfi = String(input.cfi || '').trim();
+  const optimistic: EpubBookmark = {
+    id: -Date.now(),
+    bookId,
+    cfi: cleanCfi,
+    label: String(input.label || '').trim(),
+    chapter: String(input.chapter || '').trim(),
+    percentage: Math.max(0, Math.min(100, Math.round(Number(input.percentage) || 0))),
+    createdAt: new Date().toISOString(),
+    pendingSync: false,
+  };
+
+  if (!isSignedIn) {
+    addLocalEpubBookmark(bookId, optimistic);
+    return optimistic;
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const queued = { ...optimistic, pendingSync: true };
+    addLocalEpubBookmark(bookId, queued);
+    queueOfflineBookmarkCreate(queued);
+    return queued;
+  }
+
+  try {
+    const res = await apiRequest<{ bookmark: EpubBookmark }>(`/api/books/${bookId}/bookmarks`, {
+      method: 'POST',
+      body: JSON.stringify({
+        cfi: cleanCfi,
+        label: optimistic.label,
+        chapter: optimistic.chapter,
+        percentage: optimistic.percentage,
+      }),
+    });
+    addLocalEpubBookmark(bookId, res.bookmark);
+    return res.bookmark;
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 401 || status === 403) {
+      addLocalEpubBookmark(bookId, optimistic);
+      return optimistic;
+    }
+    if (status === 400 || status === 404) {
+      throw err;
+    }
+    const queued = { ...optimistic, pendingSync: true };
+    addLocalEpubBookmark(bookId, queued);
+    queueOfflineBookmarkCreate(queued);
+    return queued;
+  }
+}
+
+export async function deleteEpubBookmark(
+  bookId: number,
+  bookmarkId: number,
+  isSignedIn = Boolean(authToken)
+): Promise<EpubBookmark[]> {
+  const remaining = deleteLocalEpubBookmark(bookId, bookmarkId);
+  if (!isSignedIn || bookmarkId <= 0) {
+    clearOfflineBookmarkCreate(bookId, bookmarkId);
+    return remaining;
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    queueOfflineBookmarkDelete(bookId, bookmarkId);
+    return remaining;
+  }
+  try {
+    await apiRequest(`/api/books/${bookId}/bookmarks/${bookmarkId}`, { method: 'DELETE' });
+    clearOfflineBookmarkDelete(bookId, bookmarkId);
+    return remaining;
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 401 || status === 403 || status === 404) {
+      clearOfflineBookmarkDelete(bookId, bookmarkId);
+      return remaining;
+    }
+    queueOfflineBookmarkDelete(bookId, bookmarkId);
+    return remaining;
+  }
 }
 
 // Admin API
@@ -573,6 +787,15 @@ export async function updateAdminBook(
   return apiRequest(`/api/admin/books/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(data),
+  });
+}
+
+export async function uploadBookCover(bookId: number, file: File): Promise<{ book: Book }> {
+  const form = new FormData();
+  form.append('cover', file);
+  return apiRequest(`/api/admin/books/${bookId}/cover`, {
+    method: 'POST',
+    body: form,
   });
 }
 

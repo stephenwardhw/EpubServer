@@ -3,6 +3,7 @@ import {
   type AudioChapter,
   type AudioTrack,
   type Book,
+  type EpubBookmark,
   type FacetItem,
   type ServerMeta,
   type User,
@@ -14,18 +15,28 @@ export const API_CACHE_NAME = 'folio-api-cache-v1';
 export const OFFLINE_CACHE_EVENT = 'folio-offline-cache-changed';
 export const OFFLINE_PROGRESS_EVENT = 'folio-offline-progress-changed';
 
-const PROGRESS_QUEUE_STORAGE_KEY = 'folio_offline_progress_v1';
-const LOCAL_PROGRESS_STORAGE_KEY = 'folio_local_progress_v1';
-const LAST_OPENED_EPUB_STORAGE_KEY = 'bookshelf_last_epub_id_v1';
+const PROGRESS_QUEUE_STORAGE_PREFIX = 'folio_offline_progress_v2';
+const LOCAL_PROGRESS_STORAGE_PREFIX = 'folio_local_progress_v2';
+const LAST_OPENED_EPUB_STORAGE_PREFIX = 'bookshelf_last_epub_id_v2';
 const OFFLINE_META_STORAGE_KEY = 'bookshelf_offline_meta_v1';
 const OFFLINE_AUTH_STORAGE_KEY = 'bookshelf_offline_auth_v1';
-const OFFLINE_CATALOG_STORAGE_KEY = 'bookshelf_offline_catalog_v1';
+const OFFLINE_CATALOG_STORAGE_PREFIX = 'bookshelf_offline_catalog_v2';
 const OFFLINE_CHAPTERS_STORAGE_KEY = 'bookshelf_offline_chapters_v1';
+const EPUB_BOOKMARKS_STORAGE_PREFIX = 'folio_epub_bookmarks_v1';
+const EPUB_BOOKMARK_QUEUE_STORAGE_PREFIX = 'folio_epub_bookmark_queue_v1';
 const MAX_PREFETCH_BOOK_BYTES = 200 * 1024 * 1024;
 const MAX_AUDIO_CACHE_BYTES = 500 * 1024 * 1024;
 const PREFETCH_IDLE_DELAY_MS = 450;
 
 let activeProgressScope = 'guest';
+
+function getScopedStorageKey(prefix: string, scope = activeProgressScope): string {
+  return `${prefix}:${scope}`;
+}
+
+export function getProgressScopeKey(): string {
+  return activeProgressScope;
+}
 
 export interface AuthStatusSnapshot {
   hasAdmin: boolean;
@@ -58,12 +69,22 @@ export interface PendingProgressEntry {
   location: string;
   percentage: number;
   isRead?: boolean;
+  deleted?: boolean;
   updatedAt: string;
   scope?: string;
 }
 
+export interface OfflineBookmarkQueue {
+  creates: EpubBookmark[];
+  deletes: Array<{ bookId: number; bookmarkId: number }>;
+}
+
 export function setLocalProgressUserId(userId: number | null | undefined): void {
-  activeProgressScope = userId && Number.isInteger(userId) && userId > 0 ? `user:${userId}` : 'guest';
+  const nextScope = userId && Number.isInteger(userId) && userId > 0 ? `user:${userId}` : 'guest';
+  if (nextScope !== activeProgressScope) {
+    activeProgressScope = nextScope;
+    dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
+  }
 }
 
 type DownloadProgressListener = (loadedBytes: number, totalBytes: number) => void;
@@ -154,7 +175,7 @@ export function saveOfflineCatalog(data: {
       facets: data.facets,
       updatedAt: new Date().toISOString(),
     };
-    window.localStorage.setItem(OFFLINE_CATALOG_STORAGE_KEY, JSON.stringify(snapshot));
+    window.localStorage.setItem(getScopedStorageKey(OFFLINE_CATALOG_STORAGE_PREFIX), JSON.stringify(snapshot));
   } catch {
     // Ignore storage quota errors
   }
@@ -163,13 +184,38 @@ export function saveOfflineCatalog(data: {
 export function readOfflineCatalog(): CatalogSnapshot | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(OFFLINE_CATALOG_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getScopedStorageKey(OFFLINE_CATALOG_STORAGE_PREFIX));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CatalogSnapshot;
     if (!parsed || !Array.isArray(parsed.books)) return null;
     return parsed;
   } catch {
     return null;
+  }
+}
+
+export function updateOfflineCatalogBookProgress(
+  bookId: number,
+  progress: Book['progress']
+): void {
+  if (typeof window === 'undefined' || !Number.isInteger(bookId) || bookId <= 0) return;
+  try {
+    const key = getScopedStorageKey(OFFLINE_CATALOG_STORAGE_PREFIX);
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as CatalogSnapshot;
+    if (!parsed || !Array.isArray(parsed.books)) return;
+    let changed = false;
+    const nextBooks = parsed.books.map((b) => {
+      if (b.id !== bookId) return b;
+      changed = true;
+      return { ...b, progress };
+    });
+    if (changed) {
+      window.localStorage.setItem(key, JSON.stringify({ ...parsed, books: nextBooks }));
+    }
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -273,7 +319,7 @@ export function canonicalTrackUrl(bookId: number, trackIndex: number): string {
 export function recordLastOpenedBookId(bookId: number): void {
   if (typeof window === 'undefined' || !Number.isInteger(bookId) || bookId <= 0) return;
   try {
-    window.localStorage.setItem(LAST_OPENED_EPUB_STORAGE_KEY, String(bookId));
+    window.localStorage.setItem(getScopedStorageKey(LAST_OPENED_EPUB_STORAGE_PREFIX), String(bookId));
   } catch {
     // Ignore storage quota / privacy mode errors
   }
@@ -286,7 +332,7 @@ export function recordLastOpenedEpubId(bookId: number): void {
 export function getLastOpenedEpubId(): number | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(LAST_OPENED_EPUB_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getScopedStorageKey(LAST_OPENED_EPUB_STORAGE_PREFIX));
     if (!raw) return null;
     const id = Number(raw);
     return Number.isInteger(id) && id > 0 ? id : null;
@@ -1059,12 +1105,18 @@ function readScopedProgressMap(storageKey: string): Record<number, PendingProgre
     const clean: Record<number, PendingProgressEntry> = {};
     for (const [k, v] of Object.entries(parsed || {})) {
       const id = Number(k);
-      if (Number.isInteger(id) && id > 0 && v && (typeof v.location === 'string' || typeof v.isRead === 'boolean')) {
+      if (
+        Number.isInteger(id) &&
+        id > 0 &&
+        v &&
+        (v.deleted === true || typeof v.location === 'string' || typeof v.isRead === 'boolean')
+      ) {
         clean[id] = {
           bookId: id,
           location: typeof v.location === 'string' ? v.location : '',
           percentage: Math.max(0, Math.min(100, Number(v.percentage) || 0)),
           isRead: typeof v.isRead === 'boolean' ? v.isRead : undefined,
+          deleted: v.deleted === true ? true : undefined,
           updatedAt: v.updatedAt || new Date().toISOString(),
           scope: typeof v.scope === 'string' ? v.scope : undefined,
         };
@@ -1077,11 +1129,11 @@ function readScopedProgressMap(storageKey: string): Record<number, PendingProgre
 }
 
 export function readPendingProgressMap(): Record<number, PendingProgressEntry> {
-  return readScopedProgressMap(PROGRESS_QUEUE_STORAGE_KEY);
+  return readScopedProgressMap(getScopedStorageKey(PROGRESS_QUEUE_STORAGE_PREFIX));
 }
 
 export function readLocalProgressMap(): Record<number, PendingProgressEntry> {
-  return readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
+  return readScopedProgressMap(getScopedStorageKey(LOCAL_PROGRESS_STORAGE_PREFIX));
 }
 
 export function recordLocalReadingProgress(
@@ -1093,8 +1145,9 @@ export function recordLocalReadingProgress(
   if (typeof window === 'undefined') return;
   if (!location && typeof opts?.isRead !== 'boolean') return;
   try {
-    const map = readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
-    const prev = isLocalEntryMatchingScope(map[bookId]) ? map[bookId] : undefined;
+    const storageKey = getScopedStorageKey(LOCAL_PROGRESS_STORAGE_PREFIX);
+    const map = readScopedProgressMap(storageKey);
+    const prev = isLocalEntryMatchingScope(map[bookId]) && !map[bookId]?.deleted ? map[bookId] : undefined;
     const resolvedIsRead = typeof opts?.isRead === 'boolean' ? opts.isRead : prev?.isRead;
     map[bookId] = {
       bookId,
@@ -1104,7 +1157,7 @@ export function recordLocalReadingProgress(
       updatedAt: new Date().toISOString(),
       scope: activeProgressScope,
     };
-    window.localStorage.setItem(LOCAL_PROGRESS_STORAGE_KEY, JSON.stringify(map));
+    window.localStorage.setItem(storageKey, JSON.stringify(map));
     dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
   } catch {
     // Ignore storage quota errors
@@ -1124,8 +1177,9 @@ export function recordLocalBookReadStatus(
     return { isRead, location: loc, percentage: pct, updatedAt };
   }
   try {
-    const map = readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
-    const prev = isLocalEntryMatchingScope(map[bookId]) ? map[bookId] : undefined;
+    const storageKey = getScopedStorageKey(LOCAL_PROGRESS_STORAGE_PREFIX);
+    const map = readScopedProgressMap(storageKey);
+    const prev = isLocalEntryMatchingScope(map[bookId]) && !map[bookId]?.deleted ? map[bookId] : undefined;
     const loc = prev?.location || fallbackProgress?.location || '';
     let pct = prev ? prev.percentage : fallbackProgress?.percentage ?? (isRead ? 100 : 0);
     if (isRead && !loc && pct === 0) {
@@ -1141,7 +1195,7 @@ export function recordLocalBookReadStatus(
       updatedAt,
       scope: activeProgressScope,
     };
-    window.localStorage.setItem(LOCAL_PROGRESS_STORAGE_KEY, JSON.stringify(map));
+    window.localStorage.setItem(storageKey, JSON.stringify(map));
     dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
     return {
       isRead,
@@ -1159,13 +1213,27 @@ export function recordLocalBookReadStatus(
   }
 }
 
-export function clearLocalReadingProgress(bookId: number): void {
+export function clearLocalReadingProgress(bookId: number, opts?: { tombstone?: boolean }): void {
   if (typeof window === 'undefined') return;
   try {
-    const map = readScopedProgressMap(LOCAL_PROGRESS_STORAGE_KEY);
+    const storageKey = getScopedStorageKey(LOCAL_PROGRESS_STORAGE_PREFIX);
+    const map = readScopedProgressMap(storageKey);
+    if (opts?.tombstone) {
+      map[bookId] = {
+        bookId,
+        location: '',
+        percentage: 0,
+        deleted: true,
+        updatedAt: new Date().toISOString(),
+        scope: activeProgressScope,
+      };
+      window.localStorage.setItem(storageKey, JSON.stringify(map));
+      dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
+      return;
+    }
     if (map[bookId]) {
       delete map[bookId];
-      window.localStorage.setItem(LOCAL_PROGRESS_STORAGE_KEY, JSON.stringify(map));
+      window.localStorage.setItem(storageKey, JSON.stringify(map));
       dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
     }
   } catch {
@@ -1182,8 +1250,9 @@ export function queueOfflineProgress(
   if (typeof window === 'undefined') return;
   if (!location && typeof opts?.isRead !== 'boolean') return;
   try {
+    const storageKey = getScopedStorageKey(PROGRESS_QUEUE_STORAGE_PREFIX);
     const map = readPendingProgressMap();
-    const prev = isLocalEntryMatchingScope(map[bookId]) ? map[bookId] : undefined;
+    const prev = isLocalEntryMatchingScope(map[bookId]) && !map[bookId]?.deleted ? map[bookId] : undefined;
     const resolvedIsRead = typeof opts?.isRead === 'boolean' ? opts.isRead : prev?.isRead;
     map[bookId] = {
       bookId,
@@ -1193,7 +1262,29 @@ export function queueOfflineProgress(
       updatedAt: new Date().toISOString(),
       scope: activeProgressScope,
     };
-    window.localStorage.setItem(PROGRESS_QUEUE_STORAGE_KEY, JSON.stringify(map));
+    window.localStorage.setItem(storageKey, JSON.stringify(map));
+    dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function recordOfflineProgressDeletion(bookId: number): void {
+  if (typeof window === 'undefined') return;
+  const now = new Date().toISOString();
+  try {
+    clearLocalReadingProgress(bookId, { tombstone: true });
+    const queueKey = getScopedStorageKey(PROGRESS_QUEUE_STORAGE_PREFIX);
+    const map = readPendingProgressMap();
+    map[bookId] = {
+      bookId,
+      location: '',
+      percentage: 0,
+      deleted: true,
+      updatedAt: now,
+      scope: activeProgressScope,
+    };
+    window.localStorage.setItem(queueKey, JSON.stringify(map));
     dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
   } catch {
     // Ignore storage quota errors
@@ -1203,10 +1294,11 @@ export function queueOfflineProgress(
 export function clearQueuedOfflineProgress(bookId: number): void {
   if (typeof window === 'undefined') return;
   try {
+    const storageKey = getScopedStorageKey(PROGRESS_QUEUE_STORAGE_PREFIX);
     const map = readPendingProgressMap();
     if (map[bookId]) {
       delete map[bookId];
-      window.localStorage.setItem(PROGRESS_QUEUE_STORAGE_KEY, JSON.stringify(map));
+      window.localStorage.setItem(storageKey, JSON.stringify(map));
       dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
     }
   } catch {
@@ -1214,8 +1306,152 @@ export function clearQueuedOfflineProgress(bookId: number): void {
   }
 }
 
+// --- Per-user EPUB bookmarks cache & offline queue ---
+function readScopedBookmarksMap(): Record<number, EpubBookmark[]> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(getScopedStorageKey(EPUB_BOOKMARKS_STORAGE_PREFIX));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, EpubBookmark[]>;
+    const clean: Record<number, EpubBookmark[]> = {};
+    for (const [k, list] of Object.entries(parsed || {})) {
+      const id = Number(k);
+      if (Number.isInteger(id) && id > 0 && Array.isArray(list)) {
+        clean[id] = list
+          .filter((b) => b && typeof b.cfi === 'string' && b.cfi.trim().length > 0)
+          .map((b) => ({
+            id: Number(b.id),
+            bookId: id,
+            cfi: String(b.cfi),
+            label: typeof b.label === 'string' ? b.label : '',
+            chapter: typeof b.chapter === 'string' ? b.chapter : '',
+            percentage: Math.max(0, Math.min(100, Number(b.percentage) || 0)),
+            createdAt: typeof b.createdAt === 'string' ? b.createdAt : new Date().toISOString(),
+            pendingSync: Boolean(b.pendingSync),
+          }));
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeScopedBookmarksMap(map: Record<number, EpubBookmark[]>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getScopedStorageKey(EPUB_BOOKMARKS_STORAGE_PREFIX), JSON.stringify(map));
+    dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function readLocalEpubBookmarks(bookId: number): EpubBookmark[] {
+  const map = readScopedBookmarksMap();
+  return map[bookId] ? [...map[bookId]] : [];
+}
+
+export function saveLocalEpubBookmarks(bookId: number, bookmarks: EpubBookmark[]): void {
+  const map = readScopedBookmarksMap();
+  map[bookId] = bookmarks;
+  writeScopedBookmarksMap(map);
+}
+
+export function addLocalEpubBookmark(bookId: number, bookmark: EpubBookmark): EpubBookmark[] {
+  const existing = readLocalEpubBookmarks(bookId);
+  const filtered = existing.filter((b) => b.cfi !== bookmark.cfi && b.id !== bookmark.id);
+  const next = [bookmark, ...filtered];
+  saveLocalEpubBookmarks(bookId, next);
+  return next;
+}
+
+export function replaceLocalEpubBookmark(
+  bookId: number,
+  tempId: number,
+  saved: EpubBookmark
+): EpubBookmark[] {
+  const existing = readLocalEpubBookmarks(bookId);
+  const filtered = existing.filter((b) => b.id !== tempId && b.id !== saved.id && b.cfi !== saved.cfi);
+  const next = [saved, ...filtered];
+  saveLocalEpubBookmarks(bookId, next);
+  return next;
+}
+
+export function deleteLocalEpubBookmark(bookId: number, bookmarkId: number): EpubBookmark[] {
+  const existing = readLocalEpubBookmarks(bookId);
+  const next = existing.filter((b) => b.id !== bookmarkId);
+  saveLocalEpubBookmarks(bookId, next);
+  return next;
+}
+
+export function readOfflineBookmarkQueue(): OfflineBookmarkQueue {
+  if (typeof window === 'undefined') return { creates: [], deletes: [] };
+  try {
+    const raw = window.localStorage.getItem(getScopedStorageKey(EPUB_BOOKMARK_QUEUE_STORAGE_PREFIX));
+    if (!raw) return { creates: [], deletes: [] };
+    const parsed = JSON.parse(raw) as Partial<OfflineBookmarkQueue>;
+    return {
+      creates: Array.isArray(parsed.creates) ? parsed.creates : [],
+      deletes: Array.isArray(parsed.deletes) ? parsed.deletes : [],
+    };
+  } catch {
+    return { creates: [], deletes: [] };
+  }
+}
+
+function writeOfflineBookmarkQueue(queue: OfflineBookmarkQueue): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getScopedStorageKey(EPUB_BOOKMARK_QUEUE_STORAGE_PREFIX), JSON.stringify(queue));
+    dispatchWindowEvent(OFFLINE_PROGRESS_EVENT);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function queueOfflineBookmarkCreate(bookmark: EpubBookmark): void {
+  const queue = readOfflineBookmarkQueue();
+  queue.creates = [
+    bookmark,
+    ...queue.creates.filter((b) => !(b.bookId === bookmark.bookId && b.cfi === bookmark.cfi)),
+  ];
+  writeOfflineBookmarkQueue(queue);
+}
+
+export function queueOfflineBookmarkDelete(bookId: number, bookmarkId: number): void {
+  const queue = readOfflineBookmarkQueue();
+  const hadPendingCreate = queue.creates.some((b) => b.bookId === bookId && b.id === bookmarkId);
+  queue.creates = queue.creates.filter((b) => !(b.bookId === bookId && b.id === bookmarkId));
+  if (!hadPendingCreate && bookmarkId > 0) {
+    if (!queue.deletes.some((d) => d.bookId === bookId && d.bookmarkId === bookmarkId)) {
+      queue.deletes.push({ bookId, bookmarkId });
+    }
+  }
+  writeOfflineBookmarkQueue(queue);
+}
+
+export function clearOfflineBookmarkCreate(bookId: number, tempId: number): void {
+  const queue = readOfflineBookmarkQueue();
+  const nextCreates = queue.creates.filter((b) => !(b.bookId === bookId && b.id === tempId));
+  if (nextCreates.length !== queue.creates.length) {
+    queue.creates = nextCreates;
+    writeOfflineBookmarkQueue(queue);
+  }
+}
+
+export function clearOfflineBookmarkDelete(bookId: number, bookmarkId: number): void {
+  const queue = readOfflineBookmarkQueue();
+  const nextDeletes = queue.deletes.filter((d) => !(d.bookId === bookId && d.bookmarkId === bookmarkId));
+  if (nextDeletes.length !== queue.deletes.length) {
+    queue.deletes = nextDeletes;
+    writeOfflineBookmarkQueue(queue);
+  }
+}
+
 export function getPendingProgressCount(): number {
-  return Object.keys(readPendingProgressMap()).length;
+  const bmQueue = readOfflineBookmarkQueue();
+  return Object.keys(readPendingProgressMap()).length + bmQueue.creates.length + bmQueue.deletes.length;
 }
 
 export function parseProgressTimestampMs(ts: string | undefined): number {
@@ -1227,10 +1463,7 @@ export function parseProgressTimestampMs(ts: string | undefined): number {
 
 function isLocalEntryMatchingScope(entry: PendingProgressEntry | undefined): boolean {
   if (!entry) return false;
-  if (!entry.scope) return true;
-  if (entry.scope === activeProgressScope) return true;
-  // Allow upgrading a guest reading session into the signed-in scope only if there's no user mismatch
-  return entry.scope === 'guest' && activeProgressScope !== 'guest';
+  return entry.scope === activeProgressScope;
 }
 
 export function resolveEffectiveBookProgress(
@@ -1251,6 +1484,13 @@ export function resolveEffectiveBookProgress(
   }
 
   if (!candidate) return book.progress || null;
+  if (candidate.deleted) {
+    if (!book.progress) return null;
+    const remoteTime = parseProgressTimestampMs(book.progress.updatedAt);
+    const candidateTime = parseProgressTimestampMs(candidate.updatedAt);
+    return candidateTime >= remoteTime ? null : book.progress;
+  }
+
   if (!book.progress) {
     return {
       location: candidate.location,

@@ -124,6 +124,62 @@ const upload = multer({
   limits: { fileSize: 2 * 1024 * 1024 * 1024 },
 });
 
+const coverUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+function detectSafeImageExtension(buf: Buffer): '.jpg' | '.png' | '.webp' | '.gif' | null {
+  if (!buf || buf.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return '.jpg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return '.png';
+  }
+  // GIF: GIF87a or GIF89a
+  const header6 = buf.subarray(0, 6).toString('ascii');
+  if (header6 === 'GIF87a' || header6 === 'GIF89a') {
+    return '.gif';
+  }
+  // WebP: RIFF....WEBP
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return '.webp';
+  }
+  return null;
+}
+
+async function cleanupUnusedLocalCover(coverPath: string | undefined | null): Promise<void> {
+  if (!coverPath || !coverPath.startsWith('/covers/')) return;
+  const filename = path.basename(coverPath);
+  if (!filename) return;
+  const resolvedCover = path.resolve(config.coversDir, filename);
+  if (!isPathInside(config.coversDir, resolvedCover) || !fs.existsSync(resolvedCover)) {
+    return;
+  }
+  const refRow = await dbGet<{ count: number }>('SELECT COUNT(*) as count FROM books WHERE cover_path = ?', [
+    coverPath,
+  ]);
+  if (Number(refRow?.count || 0) === 0) {
+    try {
+      fs.unlinkSync(resolvedCover);
+    } catch {
+      // Ignore non-fatal file cleanup failure
+    }
+  }
+}
+
 function moveUploadedTempFile(srcPath: string, destPath: string): void {
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   try {
@@ -1039,6 +1095,139 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/books/:id/bookmarks', requireAuth, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const existingBook = await dbGet<{ id: number }>('SELECT id FROM books WHERE id = ?', [id]);
+    if (!existingBook) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+
+    const rows = await dbAll<{
+      id: number;
+      book_id: number;
+      cfi: string;
+      label: string;
+      chapter: string;
+      percentage: number;
+      created_at: string;
+    }>(
+      'SELECT id, book_id, cfi, label, chapter, percentage, created_at FROM epub_bookmarks WHERE user_id = ? AND book_id = ? ORDER BY percentage ASC, created_at DESC',
+      [req.user!.id, id]
+    );
+
+    res.json({
+      bookmarks: rows.map((r) => ({
+        id: r.id,
+        bookId: r.book_id,
+        cfi: r.cfi,
+        label: r.label || '',
+        chapter: r.chapter || '',
+        percentage: Math.max(0, Math.min(100, Number(r.percentage || 0))),
+        createdAt: r.created_at,
+      })),
+    });
+  });
+
+  app.post('/api/books/:id/bookmarks', requireAuth, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const existingBook = await dbGet<{ id: number; format: string }>('SELECT id, format FROM books WHERE id = ?', [id]);
+    if (!existingBook) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+    if (existingBook.format !== 'epub') {
+      res.status(400).json({ error: 'Bookmarks are only supported for EPUB books.' });
+      return;
+    }
+
+    const cfi = String(req.body?.cfi || '').trim().slice(0, 500);
+    if (!cfi) {
+      res.status(400).json({ error: 'A valid EPUB location (CFI) is required.' });
+      return;
+    }
+    const label = String(req.body?.label || '').trim().slice(0, 240);
+    const chapter = String(req.body?.chapter || '').trim().slice(0, 240);
+    const percentage = Math.max(0, Math.min(100, Math.round(Number(req.body?.percentage || 0))));
+
+    const existing = await dbGet<{
+      id: number;
+      book_id: number;
+      cfi: string;
+      label: string;
+      chapter: string;
+      percentage: number;
+      created_at: string;
+    }>(
+      'SELECT id, book_id, cfi, label, chapter, percentage, created_at FROM epub_bookmarks WHERE user_id = ? AND book_id = ? AND cfi = ?',
+      [req.user!.id, id, cfi]
+    );
+
+    if (existing) {
+      const nextLabel = label || existing.label || '';
+      const nextChapter = chapter || existing.chapter || '';
+      await dbRun(
+        'UPDATE epub_bookmarks SET label = ?, chapter = ?, percentage = ? WHERE id = ? AND user_id = ?',
+        [nextLabel, nextChapter, percentage, existing.id, req.user!.id]
+      );
+      res.json({
+        created: false,
+        bookmark: {
+          id: existing.id,
+          bookId: id,
+          cfi: existing.cfi,
+          label: nextLabel,
+          chapter: nextChapter,
+          percentage,
+          createdAt: existing.created_at,
+        },
+      });
+      return;
+    }
+
+    const createdAtSql = toSqlDatetime(new Date());
+    const inserted = await dbRun(
+      'INSERT INTO epub_bookmarks (user_id, book_id, cfi, label, chapter, percentage, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [req.user!.id, id, cfi, label, chapter, percentage, createdAtSql]
+    );
+
+    res.status(201).json({
+      created: true,
+      bookmark: {
+        id: inserted.insertId,
+        bookId: id,
+        cfi,
+        label,
+        chapter,
+        percentage,
+        createdAt: createdAtSql,
+      },
+    });
+  });
+
+  app.delete('/api/books/:id/bookmarks/:bookmarkId', requireAuth, async (req, res) => {
+    const id = Number(req.params.id);
+    const bookmarkId = Number(req.params.bookmarkId);
+    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(bookmarkId) || bookmarkId <= 0) {
+      res.status(400).json({ error: 'Invalid book or bookmark ID' });
+      return;
+    }
+    await dbRun('DELETE FROM epub_bookmarks WHERE id = ? AND user_id = ? AND book_id = ?', [
+      bookmarkId,
+      req.user!.id,
+      id,
+    ]);
+    res.json({ ok: true });
+  });
+
   app.get('/api/dictionary', requireCatalogAccess, async (req, res) => {
     const rawWord = typeof req.query.word === 'string' ? req.query.word : '';
     const cleaned = rawWord.replace(/\s+/g, ' ').trim();
@@ -1325,6 +1514,7 @@ async function startServer() {
         pruneEmptySubdirs(path.dirname(existing.file_path), config.libraryDir);
       }
       await dbRun('DELETE FROM books WHERE id = ?', [id]);
+      await cleanupUnusedLocalCover(existing.cover_path);
       deletedCount++;
     }
     logInfo('duplicates', `Deleted ${deletedCount} duplicate volume(s) from catalogue.`);
@@ -1512,6 +1702,61 @@ async function startServer() {
     res.json({ book: updated ? serializeBook(updated) : null });
   });
 
+  adminRouter.post(
+    '/books/:id/cover',
+    (req, res, next) => {
+      coverUpload.single('cover')(req, res, (err: unknown) => {
+        if (err) {
+          const msg = err instanceof Error ? err.message : 'Cover upload failed.';
+          res.status(400).json({ error: msg });
+          return;
+        }
+        next();
+      });
+    },
+    async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid book ID' });
+        return;
+      }
+      const existing = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+      if (!existing) {
+        res.status(404).json({ error: 'Book not found' });
+        return;
+      }
+      if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
+        res.status(400).json({ error: 'No cover image file uploaded.' });
+        return;
+      }
+
+      const detectedExt = detectSafeImageExtension(req.file.buffer);
+      if (!detectedExt) {
+        res.status(400).json({
+          error: 'Unsupported image format. Please upload a valid JPEG, PNG, WebP, or GIF image.',
+        });
+        return;
+      }
+
+      fs.mkdirSync(config.coversDir, { recursive: true });
+      const filename = sanitizeFilename(`book-${id}-cover`, detectedExt);
+      const destPath = path.resolve(config.coversDir, filename);
+      if (!isPathInside(config.coversDir, destPath)) {
+        res.status(400).json({ error: 'Invalid cover storage path.' });
+        return;
+      }
+
+      fs.writeFileSync(destPath, req.file.buffer);
+      const nextCoverPath = `/covers/${filename}`;
+      await dbRun('UPDATE books SET cover_path = ? WHERE id = ?', [nextCoverPath, id]);
+      await cleanupUnusedLocalCover(existing.cover_path);
+
+      const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+      logInfo('catalogue', `Updated cover image for "${existing.title}" (id=${id}).`);
+      res.json({ book: updated ? serializeBook(updated) : null });
+    }
+  );
+
   adminRouter.post('/books/:id/enrich', async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
@@ -1637,6 +1882,7 @@ async function startServer() {
       pruneEmptySubdirs(path.dirname(existing.file_path), config.libraryDir);
     }
     await dbRun('DELETE FROM books WHERE id = ?', [id]);
+    await cleanupUnusedLocalCover(existing.cover_path);
     logInfo('catalogue', `Deleted book "${existing.title}" (id=${id}) from library.`);
     res.json({ ok: true });
   });

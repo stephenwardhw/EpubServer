@@ -203,6 +203,11 @@ export function PublicLibrary({
   }, [query, selectedGenre, selectedAuthor, selectedSeries, selectedFormat, user?.id, refreshSignal]);
 
   useEffect(() => {
+    setRememberedResumeBook(null);
+    setSelectedBook(null);
+  }, [user?.id]);
+
+  useEffect(() => {
     const syncLocalProgress = () => {
       setBooks((prev) => applyPendingOfflineProgressToBooks(prev));
       setSelectedBook((prev) =>
@@ -278,6 +283,7 @@ export function PublicLibrary({
       await clearReadingProgress(book.id);
       setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, progress: null } : b)));
       setSelectedBook((prev) => (prev && prev.id === book.id ? { ...prev, progress: null } : prev));
+      setRememberedResumeBook((prev) => (prev && prev.id === book.id ? null : prev));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to remove book from reading list.');
     } finally {
@@ -1432,17 +1438,15 @@ export function PublicLibrary({
                                   ? 'Completed (100%)'
                                   : `${selectedBook.progress.percentage}% complete`}
                             </dd>
-                            {user && (
-                              <button
-                                type="button"
-                                disabled={clearingProgressId === selectedBook.id}
-                                onClick={() => void handleClearProgress(selectedBook)}
-                                className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 cursor-pointer"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                Reset Progress
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              disabled={clearingProgressId === selectedBook.id}
+                              onClick={() => void handleClearProgress(selectedBook)}
+                              className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Reset Progress
+                            </button>
                           </div>
                         </div>
                         <div className="h-1.5 w-full rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">

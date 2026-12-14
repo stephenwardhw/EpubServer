@@ -277,6 +277,22 @@ async function createSchema(): Promise<void> {
         CONSTRAINT fk_de_book_b FOREIGN KEY (book_id_b) REFERENCES books(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
+
+    await mysqlPool.query(`
+      CREATE TABLE IF NOT EXISTS epub_bookmarks (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        book_id INT NOT NULL,
+        cfi VARCHAR(512) NOT NULL,
+        label VARCHAR(240) NOT NULL DEFAULT '',
+        chapter VARCHAR(240) NOT NULL DEFAULT '',
+        percentage INT NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_eb_user_book (user_id, book_id),
+        CONSTRAINT fk_eb_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        CONSTRAINT fk_eb_book FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
   } else if (sqliteDb) {
     sqliteDb.exec(`
       CREATE TABLE IF NOT EXISTS users (
@@ -355,6 +371,21 @@ async function createSchema(): Promise<void> {
         FOREIGN KEY (book_id_a) REFERENCES books(id) ON DELETE CASCADE,
         FOREIGN KEY (book_id_b) REFERENCES books(id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS epub_bookmarks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        book_id INTEGER NOT NULL,
+        cfi TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        chapter TEXT NOT NULL DEFAULT '',
+        percentage INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_eb_user_book ON epub_bookmarks (user_id, book_id);
     `);
   }
 

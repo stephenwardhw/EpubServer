@@ -59,6 +59,7 @@ import {
   stopWatcher,
   updateAdminBook,
   updateAdminUser,
+  uploadBookCover,
   uploadBookFile,
 } from '../api';
 import { DEFAULT_SITE_TEXT, resolveSiteText } from '../siteText';
@@ -177,6 +178,18 @@ export function AdminConsole({
     isbn: '',
     description: '',
   });
+  const [editCoverFile, setEditCoverFile] = useState<File | null>(null);
+  const [editCoverPreviewUrl, setEditCoverPreviewUrl] = useState<string | null>(null);
+  const [savingBookEdit, setSavingBookEdit] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (editCoverPreviewUrl) {
+        URL.revokeObjectURL(editCoverPreviewUrl);
+      }
+    };
+  }, [editCoverPreviewUrl]);
+
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{
     current: number;
@@ -528,17 +541,57 @@ export function AdminConsole({
     }
   };
 
+  const openEditBookModal = (book: Book) => {
+    setEditingBook(book);
+    setEditCoverFile(null);
+    setEditCoverPreviewUrl(null);
+    setEditForm({
+      title: book.title,
+      author: book.author,
+      narrator: book.narrator || '',
+      genre: book.genre,
+      series: book.series || '',
+      seriesIndex: book.seriesIndex !== null ? String(book.seriesIndex) : '',
+      publishedYear: book.publishedYear,
+      isbn: book.isbn,
+      description: book.description,
+    });
+  };
+
+  const closeEditBookModal = () => {
+    if (savingBookEdit) return;
+    setEditingBook(null);
+    setEditCoverFile(null);
+    setEditCoverPreviewUrl(null);
+  };
+
+  const handleEditCoverSelect = (file: File | null) => {
+    if (!file) {
+      setEditCoverFile(null);
+      setEditCoverPreviewUrl(null);
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Cover image must be 10 MB or smaller.');
+      return;
+    }
+    setError('');
+    setEditCoverFile(file);
+    setEditCoverPreviewUrl(URL.createObjectURL(file));
+  };
+
   const handleSaveBookEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingBook) return;
     setError('');
+    const parsedOrder =
+      editForm.seriesIndex.trim() === '' ? null : Number(editForm.seriesIndex.trim());
+    if (parsedOrder !== null && !Number.isFinite(parsedOrder)) {
+      setError('Series order must be a valid number.');
+      return;
+    }
+    setSavingBookEdit(true);
     try {
-      const parsedOrder =
-        editForm.seriesIndex.trim() === '' ? null : Number(editForm.seriesIndex.trim());
-      if (parsedOrder !== null && !Number.isFinite(parsedOrder)) {
-        setError('Series order must be a valid number.');
-        return;
-      }
       await updateAdminBook(editingBook.id, {
         title: editForm.title,
         author: editForm.author,
@@ -550,12 +603,20 @@ export function AdminConsole({
         isbn: editForm.isbn,
         description: editForm.description,
       });
+      if (editCoverFile) {
+        await uploadBookCover(editingBook.id, editCoverFile);
+      }
+      const hadCoverUpload = Boolean(editCoverFile);
       setEditingBook(null);
-      showNotice('Updated book metadata.');
+      setEditCoverFile(null);
+      setEditCoverPreviewUrl(null);
+      showNotice(hadCoverUpload ? 'Updated book metadata and cover image.' : 'Updated book metadata.');
       await loadAdminData();
       onCatalogChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update metadata');
+    } finally {
+      setSavingBookEdit(false);
     }
   };
 
@@ -1795,20 +1856,7 @@ export function AdminConsole({
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingBook(book);
-                              setEditForm({
-                                title: book.title,
-                                author: book.author,
-                                narrator: book.narrator || '',
-                                genre: book.genre,
-                                series: book.series || '',
-                                seriesIndex: book.seriesIndex !== null ? String(book.seriesIndex) : '',
-                                publishedYear: book.publishedYear,
-                                isbn: book.isbn,
-                                description: book.description,
-                              });
-                            }}
+                            onClick={() => openEditBookModal(book)}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
                           >
                             <Pencil className="w-3 h-3" />
@@ -2005,20 +2053,7 @@ export function AdminConsole({
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                setEditingBook(book);
-                                setEditForm({
-                                  title: book.title,
-                                  author: book.author,
-                                  narrator: book.narrator || '',
-                                  genre: book.genre,
-                                  series: book.series || '',
-                                  seriesIndex: book.seriesIndex !== null ? String(book.seriesIndex) : '',
-                                  publishedYear: book.publishedYear,
-                                  isbn: book.isbn,
-                                  description: book.description,
-                                });
-                              }}
+                              onClick={() => openEditBookModal(book)}
                               title="Edit volume metadata & decimal order"
                               className="px-2 py-1 text-xs rounded border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1 cursor-pointer"
                             >
@@ -3490,14 +3525,68 @@ export function AdminConsole({
               <h3 className="font-serif text-lg font-medium">Edit Book Metadata</h3>
               <button
                 type="button"
-                onClick={() => setEditingBook(null)}
+                disabled={savingBookEdit}
+                onClick={closeEditBookModal}
                 aria-label="Close edit book metadata modal"
-                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer shrink-0"
+                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer shrink-0 disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleSaveBookEdit} className="p-5 sm:p-6 space-y-4 text-xs flex-1 min-h-0 overflow-y-auto overscroll-contain">
+              {/* Cover Image Preview & Upload */}
+              <div className="flex items-start gap-4 p-3 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-stone-900/40">
+                <div className="w-16 shrink-0">
+                  <BookCover
+                    title={editForm.title || editingBook.title}
+                    author={editForm.author || editingBook.author}
+                    format={editingBook.format}
+                    coverPath={editCoverPreviewUrl || editingBook.coverPath}
+                    className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-700"
+                  />
+                </div>
+                <div className="flex-1 min-w-0 space-y-2">
+                  <div>
+                    <p className="font-medium text-stone-800 dark:text-stone-100">Cover Image</p>
+                    <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                      JPG, PNG, WebP, or GIF up to 10 MB.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 font-medium cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{editCoverFile ? 'Choose Another' : 'Upload New Cover'}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        disabled={savingBookEdit}
+                        onChange={(e) => {
+                          const picked = e.target.files?.[0] || null;
+                          handleEditCoverSelect(picked);
+                          e.target.value = '';
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                    {editCoverFile && (
+                      <button
+                        type="button"
+                        disabled={savingBookEdit}
+                        onClick={() => handleEditCoverSelect(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                      >
+                        Cancel Image
+                      </button>
+                    )}
+                  </div>
+                  {editCoverFile && (
+                    <p className="text-[11px] font-mono text-[#9A3412] dark:text-[#FDBA74] truncate">
+                      Selected: {editCoverFile.name} ({formatBytes(editCoverFile.size)})
+                    </p>
+                  )}
+                </div>
+              </div>
+
               <div>
                 <label className="block font-medium mb-1">Title</label>
                 <input
@@ -3596,16 +3685,18 @@ export function AdminConsole({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setEditingBook(null)}
-                  className="px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 cursor-pointer"
+                  disabled={savingBookEdit}
+                  onClick={closeEditBookModal}
+                  className="px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] cursor-pointer"
+                  disabled={savingBookEdit}
+                  className="px-4 py-2 rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] cursor-pointer disabled:opacity-50"
                 >
-                  Save Changes
+                  {savingBookEdit ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>
