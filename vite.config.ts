@@ -134,7 +134,8 @@ export default defineConfig(() => {
             },
             {
               urlPattern: ({ url, request }) =>
-                request.method === 'GET' && url.pathname.startsWith('/covers/'),
+                request.method === 'GET' &&
+                (url.pathname.startsWith('/covers/') || /^\/api\/books\/\d+\/epub-cover$/.test(url.pathname)),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'folio-covers-v1',
@@ -143,7 +144,7 @@ export default defineConfig(() => {
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
               },
             },

@@ -51,8 +51,10 @@ import { downloadFreeBookToCatalogue, sanitizeFilename, searchFreeInternetBooks 
 import { logError, logInfo } from './src/server/logger.ts';
 import { getSmtpPublicStatus, isSmtpConfigured, sendSmtpTestEmail, sendVerificationEmail } from './src/server/mailer.ts';
 import {
+  detectSafeImageExtension,
   enrichMetadataOnline,
   extractAudioChapters,
+  extractEpubCoverImage,
   extractLocalAudioMetadata,
   extractLocalEpubMetadata,
   extractLocalPdfMetadata,
@@ -129,35 +131,42 @@ const coverUpload = multer({
   limits: { fileSize: 10 * 1024 * 1024 },
 });
 
-function detectSafeImageExtension(buf: Buffer): '.jpg' | '.png' | '.webp' | '.gif' | null {
-  if (!buf || buf.length < 12) return null;
-  // JPEG: FF D8 FF
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return '.jpg';
+function doesStoredCoverExist(coverPath: string | undefined | null): boolean {
+  const trimmed = String(coverPath || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return true;
   }
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  ) {
-    return '.png';
+  if (trimmed.startsWith('/covers/')) {
+    const filename = path.posix.basename(trimmed);
+    if (!filename || trimmed !== `/covers/${filename}`) return false;
+    const resolved = path.resolve(config.coversDir, filename);
+    if (!isPathInside(config.coversDir, resolved)) return false;
+    try {
+      return fs.statSync(resolved).size > 0;
+    } catch {
+      return false;
+    }
   }
-  // GIF: GIF87a or GIF89a
-  const header6 = buf.subarray(0, 6).toString('ascii');
-  if (header6 === 'GIF87a' || header6 === 'GIF89a') {
-    return '.gif';
+  if (trimmed.startsWith('/src/assets/')) {
+    const rel = trimmed.slice(1);
+    const devAsset = path.resolve(config.rootDir, rel);
+    const distAsset = path.resolve(config.rootDir, 'dist', rel);
+    return (
+      (isPathInside(config.rootDir, devAsset) && fs.existsSync(devAsset)) ||
+      (isPathInside(config.rootDir, distAsset) && fs.existsSync(distAsset))
+    );
   }
-  // WebP: RIFF....WEBP
-  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
-    return '.webp';
+  return false;
+}
+
+function buildEpubCoverUrl(bookId: number, reqUserId?: number): string {
+  const base = `/api/books/${bookId}/epub-cover`;
+  if (!config.publicCatalogOpen && reqUserId) {
+    const ticket = createStreamTicket(reqUserId, bookId);
+    return `${base}?ticket=${encodeURIComponent(ticket)}`;
   }
-  return null;
+  return base;
 }
 
 async function cleanupUnusedLocalCover(coverPath: string | undefined | null): Promise<void> {
@@ -192,8 +201,13 @@ function moveUploadedTempFile(srcPath: string, destPath: string): void {
 
 function serializeBook(
   b: BookRow,
-  progress?: { location: string; percentage: number; isRead?: boolean; updatedAt?: string }
+  progress?: { location: string; percentage: number; isRead?: boolean; updatedAt?: string },
+  reqUserId?: number
 ) {
+  const hasStoredCover = doesStoredCoverExist(b.cover_path);
+  const epubCoverUrl = b.format === 'epub' ? buildEpubCoverUrl(b.id, reqUserId) : '';
+  const coverPath = hasStoredCover ? b.cover_path : epubCoverUrl;
+  const fallbackCoverPath = hasStoredCover && epubCoverUrl ? epubCoverUrl : '';
   return {
     id: b.id,
     title: b.title,
@@ -213,7 +227,9 @@ function serializeBook(
     format: b.format,
     filename: b.filename,
     fileSize: Number(b.file_size || 0),
-    coverPath: b.cover_path,
+    coverPath,
+    fallbackCoverPath,
+    hasCustomCover: hasStoredCover,
     source: b.source,
     metadataEnriched: Boolean(b.metadata_enriched),
     addedAt: b.added_at,
@@ -723,8 +739,9 @@ async function startServer() {
       "SELECT series, COUNT(*) as count FROM books WHERE series <> '' GROUP BY series ORDER BY series ASC"
     );
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
-      books: books.map((b) => serializeBook(b, progressMap.get(b.id))),
+      books: books.map((b) => serializeBook(b, progressMap.get(b.id), req.user?.id)),
       facets: {
         genres: genresRows.map((g) => ({ name: g.genre, count: Number(g.count) })),
         authors: authorsRows.map((a) => ({ name: a.author, count: Number(a.count) })),
@@ -759,7 +776,72 @@ async function startServer() {
         };
       }
     }
-    res.json({ book: serializeBook(book, progress) });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ book: serializeBook(book, progress, req.user?.id) });
+  });
+
+  const epubCoverCache = new Map<string, { buffer: Buffer; mimeType: string } | null>();
+
+  app.get('/api/books/:id/epub-cover', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+
+    if (!config.publicCatalogOpen && !req.user) {
+      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
+      const ticketUserId = ticket ? verifyStreamTicket(ticket, id) : null;
+      const activeUser = ticketUserId
+        ? await dbGet<{ id: number }>('SELECT id FROM users WHERE id = ? AND is_active = 1', [ticketUserId])
+        : undefined;
+      if (!activeUser) {
+        res.status(401).json({ error: 'Sign in required to access private library covers.' });
+        return;
+      }
+    }
+
+    const book = await dbGet<Pick<BookRow, 'id' | 'format' | 'file_path'>>(
+      'SELECT id, format, file_path FROM books WHERE id = ?',
+      [id]
+    );
+    if (!book || book.format !== 'epub' || !fs.existsSync(book.file_path) || !isPathInside(config.libraryDir, book.file_path)) {
+      res.status(404).json({ error: 'EPUB cover not available' });
+      return;
+    }
+
+    let cacheKey = '';
+    try {
+      const st = fs.statSync(book.file_path);
+      cacheKey = `${book.id}:${st.mtimeMs}:${st.size}`;
+    } catch {
+      res.status(404).json({ error: 'EPUB file missing' });
+      return;
+    }
+
+    let extracted = epubCoverCache.get(cacheKey);
+    if (extracted === undefined) {
+      const found = await extractEpubCoverImage(book.file_path);
+      extracted = found ? { buffer: found.buffer, mimeType: found.mimeType } : null;
+      if (!extracted || extracted.buffer.length <= 3 * 1024 * 1024) {
+        if (epubCoverCache.size >= 40) {
+          const oldestKey = epubCoverCache.keys().next().value;
+          if (oldestKey) epubCoverCache.delete(oldestKey);
+        }
+        epubCoverCache.set(cacheKey, extracted);
+      }
+    }
+
+    if (!extracted) {
+      res.status(404).json({ error: 'No cover image embedded inside EPUB' });
+      return;
+    }
+
+    res.setHeader('Content-Type', extracted.mimeType);
+    res.setHeader('Content-Length', String(extracted.buffer.length));
+    res.setHeader('Cache-Control', `${config.publicCatalogOpen ? 'public' : 'private'}, max-age=86400`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(extracted.buffer);
   });
 
   async function authorizeBookContentAccess(
@@ -1419,7 +1501,7 @@ async function startServer() {
     });
   });
 
-  adminRouter.get('/duplicates', async (_req, res) => {
+  adminRouter.get('/duplicates', async (req, res) => {
     const [allBooks, excludedPairRows] = await Promise.all([
       dbAll<BookRow>('SELECT * FROM books ORDER BY id ASC'),
       dbAll<{ book_id_a: number; book_id_b: number }>('SELECT book_id_a, book_id_b FROM duplicate_exclusions'),
@@ -1427,7 +1509,7 @@ async function startServer() {
     const excludedPairKeys = new Set(
       excludedPairRows.map((r) => makeDuplicatePairKey(r.book_id_a, r.book_id_b))
     );
-    const groups = detectDuplicateBookGroups(allBooks, (row) => serializeBook(row), excludedPairKeys);
+    const groups = detectDuplicateBookGroups(allBooks, (row) => serializeBook(row, undefined, req.user?.id), excludedPairKeys);
     const totalExtraCopies = groups.reduce((acc, g) => acc + Math.max(0, g.books.length - 1), 0);
     res.json({
       groups,
@@ -1566,7 +1648,8 @@ async function startServer() {
         });
       }
     }
-    res.json({ books: books.map((b) => serializeBook(b, progressMap.get(b.id))) });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ books: books.map((b) => serializeBook(b, progressMap.get(b.id), req.user?.id)) });
   });
 
   adminRouter.patch('/books/batch-genre', async (req, res) => {
@@ -1699,7 +1782,7 @@ async function startServer() {
       [title, author, narrator, genre, series, seriesIndex, publishedYear, isbn, description, id]
     );
     const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
-    res.json({ book: updated ? serializeBook(updated) : null });
+    res.json({ book: updated ? serializeBook(updated, undefined, req.user?.id) : null });
   });
 
   adminRouter.post(
@@ -1753,9 +1836,27 @@ async function startServer() {
 
       const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
       logInfo('catalogue', `Updated cover image for "${existing.title}" (id=${id}).`);
-      res.json({ book: updated ? serializeBook(updated) : null });
+      res.json({ book: updated ? serializeBook(updated, undefined, req.user?.id) : null });
     }
   );
+
+  adminRouter.delete('/books/:id/cover', async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid book ID' });
+      return;
+    }
+    const existing = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Book not found' });
+      return;
+    }
+    await dbRun('UPDATE books SET cover_path = ? WHERE id = ?', ['', id]);
+    await cleanupUnusedLocalCover(existing.cover_path);
+    const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+    logInfo('catalogue', `Cleared custom cover for "${existing.title}" (id=${id}).`);
+    res.json({ book: updated ? serializeBook(updated, undefined, req.user?.id) : null });
+  });
 
   adminRouter.post('/books/:id/enrich', async (req, res) => {
     const id = Number(req.params.id);
@@ -1769,6 +1870,7 @@ async function startServer() {
       return;
     }
 
+    const validExistingCover = doesStoredCoverExist(existing.cover_path) ? existing.cover_path : '';
     const { metadata, enriched } = await enrichMetadataOnline({
       title: existing.title,
       author: existing.author,
@@ -1781,7 +1883,7 @@ async function startServer() {
       language: existing.language,
       isbn: existing.isbn,
       publishedYear: existing.published_year,
-      coverPath: existing.cover_path,
+      coverPath: validExistingCover,
     });
 
     await dbRun(
@@ -1793,14 +1895,14 @@ async function startServer() {
         metadata.seriesIndex ?? existing.series_index ?? null,
         metadata.isbn,
         metadata.publishedYear,
-        metadata.coverPath || existing.cover_path,
+        metadata.coverPath || validExistingCover,
         enriched ? 1 : existing.metadata_enriched,
         id,
       ]
     );
 
     const updated = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
-    res.json({ enriched, book: updated ? serializeBook(updated) : null });
+    res.json({ enriched, book: updated ? serializeBook(updated, undefined, req.user?.id) : null });
   });
 
   adminRouter.post('/books/enrich-series', async (_req, res) => {
@@ -2001,7 +2103,7 @@ async function startServer() {
       const created = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [inserted.insertId]);
       res.status(201).json({
         target: 'catalogue',
-        book: created ? serializeBook(created) : null,
+        book: created ? serializeBook(created, undefined, req.user?.id) : null,
       });
     } finally {
       if (pendingZipBundle) {

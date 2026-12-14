@@ -64,6 +64,8 @@ export interface Book {
   filename: string;
   fileSize: number;
   coverPath: string;
+  fallbackCoverPath?: string;
+  hasCustomCover?: boolean;
   source: string;
   metadataEnriched: boolean;
   addedAt: string;

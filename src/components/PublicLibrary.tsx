@@ -500,6 +500,7 @@ export function PublicLibrary({
                         author={book.author}
                         format={book.format}
                         coverPath={book.coverPath}
+                        fallbackCoverPath={book.fallbackCoverPath}
                         className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-800"
                       />
                     </button>
@@ -897,6 +898,7 @@ export function PublicLibrary({
                                         author={book.author}
                                         format={book.format}
                                         coverPath={book.coverPath}
+                                        fallbackCoverPath={book.fallbackCoverPath}
                                         className={`aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-800 ${
                                           isBookRead ? 'ring-2 ring-emerald-600/40 dark:ring-emerald-500/40' : ''
                                         }`}
@@ -1026,6 +1028,7 @@ export function PublicLibrary({
                                     author={book.author}
                                     format={book.format}
                                     coverPath={book.coverPath}
+                                    fallbackCoverPath={book.fallbackCoverPath}
                                     className={`aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800 ${
                                       isBookRead ? 'ring-2 ring-emerald-600/35 dark:ring-emerald-500/35' : ''
                                     }`}
@@ -1114,6 +1117,7 @@ export function PublicLibrary({
                         author={book.author}
                         format={book.format}
                         coverPath={book.coverPath}
+                        fallbackCoverPath={book.fallbackCoverPath}
                         className={`aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800 ${
                           isBookRead ? 'ring-2 ring-emerald-600/35 dark:ring-emerald-500/35' : ''
                         }`}
@@ -1358,6 +1362,7 @@ export function PublicLibrary({
                   author={selectedBook.author}
                   format={selectedBook.format}
                   coverPath={selectedBook.coverPath}
+                  fallbackCoverPath={selectedBook.fallbackCoverPath}
                   className={`aspect-[3/4] w-full rounded-lg border border-stone-200 dark:border-stone-800 ${
                     selectedBook.progress?.isRead ? 'ring-2 ring-emerald-600/35 dark:ring-emerald-500/35' : ''
                   }`}

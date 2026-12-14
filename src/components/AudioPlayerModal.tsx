@@ -615,6 +615,7 @@ export function AudioPlayerModal({ book, isSignedIn = false, onClose, onProgress
                   author={book.author}
                   format={book.format}
                   coverPath={book.coverPath}
+                  fallbackCoverPath={book.fallbackCoverPath}
                   className="aspect-square w-full rounded-xl border border-stone-200 dark:border-stone-800 shadow-md"
                 />
               </div>

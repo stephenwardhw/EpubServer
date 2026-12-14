@@ -38,6 +38,7 @@ import {
   createAdminUser,
   deleteAdminBook,
   deleteAdminUser,
+  deleteBookCover,
   deleteDuplicateBatch,
   downloadInternetBook,
   dropSampleIntoInbox,
@@ -180,6 +181,7 @@ export function AdminConsole({
   });
   const [editCoverFile, setEditCoverFile] = useState<File | null>(null);
   const [editCoverPreviewUrl, setEditCoverPreviewUrl] = useState<string | null>(null);
+  const [editRemoveCover, setEditRemoveCover] = useState(false);
   const [savingBookEdit, setSavingBookEdit] = useState(false);
 
   useEffect(() => {
@@ -545,6 +547,7 @@ export function AdminConsole({
     setEditingBook(book);
     setEditCoverFile(null);
     setEditCoverPreviewUrl(null);
+    setEditRemoveCover(false);
     setEditForm({
       title: book.title,
       author: book.author,
@@ -563,6 +566,7 @@ export function AdminConsole({
     setEditingBook(null);
     setEditCoverFile(null);
     setEditCoverPreviewUrl(null);
+    setEditRemoveCover(false);
   };
 
   const handleEditCoverSelect = (file: File | null) => {
@@ -576,6 +580,7 @@ export function AdminConsole({
       return;
     }
     setError('');
+    setEditRemoveCover(false);
     setEditCoverFile(file);
     setEditCoverPreviewUrl(URL.createObjectURL(file));
   };
@@ -605,12 +610,22 @@ export function AdminConsole({
       });
       if (editCoverFile) {
         await uploadBookCover(editingBook.id, editCoverFile);
+      } else if (editRemoveCover) {
+        await deleteBookCover(editingBook.id);
       }
       const hadCoverUpload = Boolean(editCoverFile);
+      const hadCoverRemoval = !hadCoverUpload && editRemoveCover;
       setEditingBook(null);
       setEditCoverFile(null);
       setEditCoverPreviewUrl(null);
-      showNotice(hadCoverUpload ? 'Updated book metadata and cover image.' : 'Updated book metadata.');
+      setEditRemoveCover(false);
+      showNotice(
+        hadCoverUpload
+          ? 'Updated book metadata and cover image.'
+          : hadCoverRemoval
+            ? 'Updated book metadata and cleared custom cover.'
+            : 'Updated book metadata.'
+      );
       await loadAdminData();
       onCatalogChanged();
     } catch (err) {
@@ -1728,15 +1743,27 @@ export function AdminConsole({
                             className="w-3.5 h-3.5 rounded border-stone-300 dark:border-stone-600 accent-[#9A3412] cursor-pointer align-middle"
                           />
                         </td>
-                        <td className="py-3 px-4 font-medium text-stone-900 dark:text-stone-100 max-w-xs truncate">
-                          <button
-                            type="button"
-                            onClick={() => onReadBook(book)}
-                            title={`Open "${book.title}" in reader`}
-                            className="text-left max-w-full truncate font-medium text-[#9A3412] dark:text-[#FDBA74] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded cursor-pointer"
-                          >
-                            {book.title}
-                          </button>
+                        <td className="py-3 px-4 font-medium text-stone-900 dark:text-stone-100 max-w-xs">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-7 shrink-0">
+                              <BookCover
+                                title={book.title}
+                                author={book.author}
+                                format={book.format}
+                                coverPath={book.coverPath}
+                                fallbackCoverPath={book.fallbackCoverPath}
+                                className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-800"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onReadBook(book)}
+                              title={`Open "${book.title}" in reader`}
+                              className="text-left min-w-0 truncate font-medium text-[#9A3412] dark:text-[#FDBA74] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#9A3412] rounded cursor-pointer"
+                            >
+                              {book.title}
+                            </button>
+                          </div>
                         </td>
                         <td className="py-3 px-4 text-stone-600 dark:text-stone-300">{book.author}</td>
                         <td className="py-3 px-4 text-stone-600 dark:text-stone-300 max-w-[12rem] truncate">
@@ -2232,6 +2259,7 @@ export function AdminConsole({
                                     author={book.author}
                                     format={book.format}
                                     coverPath={book.coverPath}
+                                    fallbackCoverPath={book.fallbackCoverPath}
                                     className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-800"
                                   />
                                 </div>
@@ -3541,7 +3569,11 @@ export function AdminConsole({
                     title={editForm.title || editingBook.title}
                     author={editForm.author || editingBook.author}
                     format={editingBook.format}
-                    coverPath={editCoverPreviewUrl || editingBook.coverPath}
+                    coverPath={
+                      editCoverPreviewUrl ||
+                      (editRemoveCover ? editingBook.fallbackCoverPath || '' : editingBook.coverPath)
+                    }
+                    fallbackCoverPath={editCoverPreviewUrl ? undefined : editingBook.fallbackCoverPath}
                     className="aspect-[3/4] w-full rounded border border-stone-200 dark:border-stone-700"
                   />
                 </div>
@@ -3549,7 +3581,9 @@ export function AdminConsole({
                   <div>
                     <p className="font-medium text-stone-800 dark:text-stone-100">Cover Image</p>
                     <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                      JPG, PNG, WebP, or GIF up to 10 MB.
+                      {editingBook.format === 'epub'
+                        ? 'JPG, PNG, WebP, or GIF up to 10 MB. Falls back to the cover inside the EPUB if none is set.'
+                        : 'JPG, PNG, WebP, or GIF up to 10 MB.'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -3578,10 +3612,37 @@ export function AdminConsole({
                         Cancel Image
                       </button>
                     )}
+                    {!editCoverFile && editingBook.hasCustomCover && !editRemoveCover && (
+                      <button
+                        type="button"
+                        disabled={savingBookEdit}
+                        onClick={() => setEditRemoveCover(true)}
+                        className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                      >
+                        {editingBook.format === 'epub' ? 'Use EPUB Cover' : 'Remove Cover'}
+                      </button>
+                    )}
+                    {!editCoverFile && editRemoveCover && (
+                      <button
+                        type="button"
+                        disabled={savingBookEdit}
+                        onClick={() => setEditRemoveCover(false)}
+                        className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-[#9A3412] dark:text-[#FDBA74] hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                      >
+                        Keep Existing Cover
+                      </button>
+                    )}
                   </div>
                   {editCoverFile && (
                     <p className="text-[11px] font-mono text-[#9A3412] dark:text-[#FDBA74] truncate">
                       Selected: {editCoverFile.name} ({formatBytes(editCoverFile.size)})
+                    </p>
+                  )}
+                  {!editCoverFile && editRemoveCover && (
+                    <p className="text-[11px] text-[#9A3412] dark:text-[#FDBA74]">
+                      {editingBook.format === 'epub'
+                        ? 'Custom cover will be removed on save; displaying embedded EPUB cover fallback.'
+                        : 'Custom cover will be removed on save.'}
                     </p>
                   )}
                 </div>

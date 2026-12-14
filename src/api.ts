@@ -799,6 +799,12 @@ export async function uploadBookCover(bookId: number, file: File): Promise<{ boo
   });
 }
 
+export async function deleteBookCover(bookId: number): Promise<{ book: Book }> {
+  return apiRequest(`/api/admin/books/${bookId}/cover`, {
+    method: 'DELETE',
+  });
+}
+
 export async function batchUpdateBooksGenre(
   bookIds: number[],
   genre: string

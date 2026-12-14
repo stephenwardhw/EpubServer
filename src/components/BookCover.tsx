@@ -7,24 +7,47 @@ interface BookCoverProps {
   author: string;
   format: BookFormat;
   coverPath?: string;
+  fallbackCoverPath?: string;
   className?: string;
 }
 
-export function BookCover({ title, author, format, coverPath, className = '' }: BookCoverProps) {
-  const [failed, setFailed] = useState(false);
+export function BookCover({
+  title,
+  author,
+  format,
+  coverPath,
+  fallbackCoverPath,
+  className = '',
+}: BookCoverProps) {
+  const [primaryFailed, setPrimaryFailed] = useState(false);
+  const [fallbackFailed, setFallbackFailed] = useState(false);
 
   useEffect(() => {
-    setFailed(false);
-  }, [coverPath]);
+    setPrimaryFailed(false);
+    setFallbackFailed(false);
+  }, [coverPath, fallbackCoverPath]);
 
-  if (coverPath && !failed) {
+  const primarySrc = coverPath && !primaryFailed ? coverPath : '';
+  const fallbackSrc =
+    !primarySrc && fallbackCoverPath && fallbackCoverPath !== coverPath && !fallbackFailed
+      ? fallbackCoverPath
+      : '';
+  const activeSrc = primarySrc || fallbackSrc;
+
+  if (activeSrc) {
     return (
       <div className={`relative overflow-hidden bg-stone-100 dark:bg-stone-800 ${className}`}>
         <img
-          src={coverPath}
+          src={activeSrc}
           alt={`Cover art for ${title} by ${author}`}
           referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
+          onError={() => {
+            if (primarySrc) {
+              setPrimaryFailed(true);
+            } else {
+              setFallbackFailed(true);
+            }
+          }}
           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
         />
       </div>

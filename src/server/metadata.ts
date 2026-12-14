@@ -29,6 +29,281 @@ const xmlParser = new XMLParser({
   removeNSPrefix: true,
 });
 
+export type SafeImageExtension = '.jpg' | '.png' | '.webp' | '.gif';
+
+export function detectSafeImageExtension(buf: Buffer): SafeImageExtension | null {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return '.jpg';
+  }
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return '.png';
+  }
+  const header6 = buf.subarray(0, 6).toString('ascii');
+  if (header6 === 'GIF87a' || header6 === 'GIF89a') {
+    return '.gif';
+  }
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return '.webp';
+  }
+  return null;
+}
+
+export function imageExtensionToMimeType(ext: SafeImageExtension): string {
+  switch (ext) {
+    case '.png':
+      return 'image/png';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    default:
+      return 'image/jpeg';
+  }
+}
+
+function findZipEntry(zip: JSZip, rawPath: string): JSZip.JSZipObject | null {
+  if (!rawPath) return null;
+  const cleaned = rawPath.split('#')[0].split('?')[0].replace(/^\/+/, '');
+  const candidates = [cleaned];
+  try {
+    const decoded = decodeURIComponent(cleaned);
+    if (decoded !== cleaned) candidates.push(decoded);
+  } catch {
+    // Ignore malformed URI components
+  }
+  for (const cand of candidates) {
+    const exact = zip.file(cand);
+    if (exact && !exact.dir) return exact;
+  }
+  const lowerTargets = new Set(candidates.map((c) => c.toLowerCase()));
+  for (const [key, entry] of Object.entries(zip.files)) {
+    if (!entry.dir && lowerTargets.has(key.toLowerCase())) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function resolveZipRelativePath(baseDir: string, href: string): string {
+  const cleanHref = href.split('#')[0].split('?')[0].trim();
+  if (!cleanHref) return '';
+  if (cleanHref.startsWith('/')) {
+    return path.posix.normalize(cleanHref.replace(/^\/+/, ''));
+  }
+  const joined = baseDir && baseDir !== '.' ? path.posix.join(baseDir, cleanHref) : cleanHref;
+  return path.posix.normalize(joined).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '');
+}
+
+function extractFirstImageSrcFromXhtml(xhtml: string): string | null {
+  const imgMatch = xhtml.match(/<img\b[^>]*\bsrc\s*=\s*(['"])([^'"]+)\1/i);
+  if (imgMatch?.[2]) return imgMatch[2].trim();
+  const svgImgMatch = xhtml.match(/<image\b[^>]*\b(?:xlink:)?href\s*=\s*(['"])([^'"]+)\1/i);
+  if (svgImgMatch?.[2]) return svgImgMatch[2].trim();
+  return null;
+}
+
+interface ParsedOpfPackage {
+  metadata?: Record<string, unknown>;
+  manifest?: { item?: Array<Record<string, string>> | Record<string, string> };
+  spine?: { itemref?: Array<Record<string, string>> | Record<string, string> };
+  guide?: { reference?: Array<Record<string, string>> | Record<string, string> };
+}
+
+async function readZipImageEntry(
+  zip: JSZip,
+  archivePath: string
+): Promise<{ buffer: Buffer; ext: SafeImageExtension; mimeType: string } | null> {
+  const entry = findZipEntry(zip, archivePath);
+  if (!entry) return null;
+  const imgBuf = await entry.async('nodebuffer');
+  if (!imgBuf || imgBuf.length === 0 || imgBuf.length > 10 * 1024 * 1024) return null;
+  const ext = detectSafeImageExtension(imgBuf);
+  if (!ext) return null;
+  return { buffer: imgBuf, ext, mimeType: imageExtensionToMimeType(ext) };
+}
+
+async function extractEpubCoverFromParsedZip(
+  zip: JSZip,
+  opfRelPath: string,
+  opfObj: { package?: ParsedOpfPackage }
+): Promise<{ buffer: Buffer; ext: SafeImageExtension; mimeType: string } | null> {
+  const pkg = opfObj.package;
+  if (!pkg) return null;
+
+  const opfDir = path.posix.dirname(opfRelPath);
+  const manifestRaw = pkg.manifest?.item;
+  const manifestItems = Array.isArray(manifestRaw) ? manifestRaw : manifestRaw ? [manifestRaw] : [];
+  const manifestById = new Map<string, Record<string, string>>();
+  const imageItems: Array<Record<string, string>> = [];
+
+  for (const item of manifestItems) {
+    const id = String(item['@_id'] || '');
+    if (id) manifestById.set(id, item);
+    const media = String(item['@_media-type'] || '').toLowerCase();
+    if (media.startsWith('image/')) {
+      imageItems.push(item);
+    }
+  }
+
+  let coverMetaContent = '';
+  const meta = pkg.metadata;
+  if (meta && typeof meta === 'object' && 'meta' in meta) {
+    const metas = Array.isArray(meta.meta) ? meta.meta : [meta.meta];
+    for (const m of metas) {
+      if (typeof m !== 'object' || m === null) continue;
+      const rec = m as Record<string, unknown>;
+      if (String(rec['@_name'] || '').toLowerCase() === 'cover' && rec['@_content']) {
+        coverMetaContent = String(rec['@_content']).trim();
+        break;
+      }
+    }
+  }
+
+  const guideRaw = pkg.guide?.reference;
+  const guideRefs = Array.isArray(guideRaw) ? guideRaw : guideRaw ? [guideRaw] : [];
+  const guideCoverHref = String(
+    guideRefs.find((r) => String(r['@_type'] || '').toLowerCase().includes('cover'))?.['@_href'] || ''
+  ).trim();
+
+  const triedPaths = new Set<string>();
+  const tryImageHref = async (baseDir: string, href: string) => {
+    const resolved = resolveZipRelativePath(baseDir, href);
+    if (!resolved || triedPaths.has(resolved)) return null;
+    triedPaths.add(resolved);
+    return readZipImageEntry(zip, resolved);
+  };
+
+  // 1. EPUB 3 properties="cover-image"
+  for (const item of imageItems) {
+    if (String(item['@_properties'] || '').toLowerCase().includes('cover-image') && item['@_href']) {
+      const hit = await tryImageHref(opfDir, item['@_href']);
+      if (hit) return hit;
+    }
+  }
+
+  // 2. EPUB 2 <meta name="cover" content="..."/>
+  if (coverMetaContent) {
+    const byId = manifestById.get(coverMetaContent);
+    if (byId && String(byId['@_media-type'] || '').toLowerCase().startsWith('image/') && byId['@_href']) {
+      const hit = await tryImageHref(opfDir, byId['@_href']);
+      if (hit) return hit;
+    }
+    for (const item of imageItems) {
+      if (item['@_href'] && (item['@_href'] === coverMetaContent || path.posix.basename(item['@_href']) === coverMetaContent)) {
+        const hit = await tryImageHref(opfDir, item['@_href']);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  // 3. Guide <reference type="cover" href="..."/> (direct image or XHTML wrapper)
+  if (guideCoverHref) {
+    const guideDirect = await tryImageHref(opfDir, guideCoverHref);
+    if (guideDirect) return guideDirect;
+
+    const guideResolved = resolveZipRelativePath(opfDir, guideCoverHref);
+    const guideEntry = findZipEntry(zip, guideResolved);
+    if (guideEntry) {
+      const html = await guideEntry.async('text');
+      const imgSrc = extractFirstImageSrcFromXhtml(html);
+      if (imgSrc) {
+        const hit = await tryImageHref(path.posix.dirname(guideResolved), imgSrc);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  // 4. Image manifest items whose id or href contains "cover"
+  const coverNamedImages = imageItems
+    .filter((item) => {
+      const id = String(item['@_id'] || '').toLowerCase();
+      const href = String(item['@_href'] || '').toLowerCase();
+      return id.includes('cover') || href.includes('cover');
+    })
+    .sort((a, b) => {
+      const aBase = path.posix.basename(String(a['@_href'] || '')).toLowerCase();
+      const bBase = path.posix.basename(String(b['@_href'] || '')).toLowerCase();
+      const aScore = aBase.startsWith('cover') ? 0 : 1;
+      const bScore = bBase.startsWith('cover') ? 0 : 1;
+      return aScore - bScore;
+    });
+
+  for (const item of coverNamedImages) {
+    if (item['@_href']) {
+      const hit = await tryImageHref(opfDir, item['@_href']);
+      if (hit) return hit;
+    }
+  }
+
+  // 5. XHTML cover / titlepage / first spine page referencing an embedded image
+  const xhtmlCandidates: string[] = [];
+  for (const item of manifestItems) {
+    const media = String(item['@_media-type'] || '').toLowerCase();
+    const id = String(item['@_id'] || '').toLowerCase();
+    const href = String(item['@_href'] || '').toLowerCase();
+    if (media.includes('html') && (id.includes('cover') || href.includes('cover') || id.includes('title') || href.includes('title'))) {
+      if (item['@_href']) xhtmlCandidates.push(item['@_href']);
+    }
+  }
+  const spineRaw = pkg.spine?.itemref;
+  const spineRefs = Array.isArray(spineRaw) ? spineRaw : spineRaw ? [spineRaw] : [];
+  const firstSpineItem = spineRefs[0]?.['@_idref'] ? manifestById.get(spineRefs[0]['@_idref']) : undefined;
+  if (firstSpineItem?.['@_href']) {
+    xhtmlCandidates.push(firstSpineItem['@_href']);
+  }
+
+  for (const xhtmlHref of xhtmlCandidates) {
+    const resolvedXhtml = resolveZipRelativePath(opfDir, xhtmlHref);
+    const entry = findZipEntry(zip, resolvedXhtml);
+    if (!entry) continue;
+    const html = await entry.async('text');
+    const imgSrc = extractFirstImageSrcFromXhtml(html);
+    if (imgSrc) {
+      const hit = await tryImageHref(path.posix.dirname(resolvedXhtml), imgSrc);
+      if (hit) return hit;
+    }
+  }
+
+  return null;
+}
+
+export async function extractEpubCoverImage(
+  filePath: string
+): Promise<{ buffer: Buffer; ext: SafeImageExtension; mimeType: string } | null> {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const data = fs.readFileSync(filePath);
+    const zip = await JSZip.loadAsync(data);
+    const containerFile = findZipEntry(zip, 'META-INF/container.xml');
+    if (!containerFile) return null;
+    const containerXml = await containerFile.async('text');
+    const containerObj = xmlParser.parse(containerXml) as {
+      container?: { rootfiles?: { rootfile?: { '@_full-path'?: string } | Array<{ '@_full-path'?: string }> } };
+    };
+    const rf = containerObj.container?.rootfiles?.rootfile;
+    const opfRelPath = Array.isArray(rf) ? rf[0]?.['@_full-path'] : rf?.['@_full-path'];
+    if (!opfRelPath) return null;
+
+    const opfFile = findZipEntry(zip, opfRelPath);
+    if (!opfFile) return null;
+    const opfXml = await opfFile.async('text');
+    const opfObj = xmlParser.parse(opfXml) as { package?: ParsedOpfPackage };
+    return await extractEpubCoverFromParsedZip(zip, opfRelPath, opfObj);
+  } catch {
+    return null;
+  }
+}
+
 function cleanText(val: unknown): string {
   if (!val) return '';
   if (typeof val === 'string') return val.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -135,7 +410,7 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
     const data = fs.readFileSync(filePath);
     const zip = await JSZip.loadAsync(data);
 
-    const containerFile = zip.file('META-INF/container.xml');
+    const containerFile = findZipEntry(zip, 'META-INF/container.xml');
     if (!containerFile) return result;
     const containerXml = await containerFile.async('text');
     const containerObj = xmlParser.parse(containerXml) as {
@@ -146,14 +421,11 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
     const opfRelPath = Array.isArray(rf) ? rf[0]?.['@_full-path'] : rf?.['@_full-path'];
     if (!opfRelPath) return result;
 
-    const opfFile = zip.file(opfRelPath);
+    const opfFile = findZipEntry(zip, opfRelPath);
     if (!opfFile) return result;
     const opfXml = await opfFile.async('text');
     const opfObj = xmlParser.parse(opfXml) as {
-      package?: {
-        metadata?: Record<string, unknown>;
-        manifest?: { item?: Array<Record<string, string>> | Record<string, string> };
-      };
+      package?: ParsedOpfPackage;
     };
 
     const meta = opfObj.package?.metadata;
@@ -191,16 +463,7 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
       }
     }
 
-    // Attempt cover extraction from EPUB manifest
-    const manifestItemsRaw = opfObj.package?.manifest?.item;
-    const manifestItems = Array.isArray(manifestItemsRaw)
-      ? manifestItemsRaw
-      : manifestItemsRaw
-        ? [manifestItemsRaw]
-        : [];
-
-    let coverMetaId = '';
-    if (meta?.meta) {
+    if (meta && typeof meta === 'object' && 'meta' in meta) {
       const metas = Array.isArray(meta.meta) ? meta.meta : [meta.meta];
       const epub3Collections = new Map<string, string>();
       const epub3Positions = new Map<string, number>();
@@ -215,9 +478,7 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
         const attrRefines = String(rec['@_refines'] || '').replace(/^#/, '');
         const textVal = cleanText(rec);
 
-        if (attrName === 'cover') {
-          coverMetaId = attrContent;
-        } else if (attrName === 'calibre:series' && attrContent) {
+        if (attrName === 'calibre:series' && attrContent) {
           result.series = attrContent.slice(0, 200);
         } else if (attrName === 'calibre:series_index' && attrContent) {
           const parsedIdx = Number(attrContent);
@@ -247,27 +508,14 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
       }
     }
 
-    const coverItem = manifestItems.find((item) => {
-      const props = item['@_properties'] || '';
-      const id = item['@_id'] || '';
-      const media = item['@_media-type'] || '';
-      if (!media.startsWith('image/')) return false;
-      return props.includes('cover-image') || (coverMetaId && id === coverMetaId) || id.toLowerCase().includes('cover');
-    });
-
-    if (coverItem && coverItem['@_href']) {
-      const opfDir = path.posix.dirname(opfRelPath);
-      const coverArchivePath = opfDir === '.' ? coverItem['@_href'] : path.posix.join(opfDir, coverItem['@_href']);
-      const coverZipEntry = zip.file(coverArchivePath) || zip.file(decodeURIComponent(coverArchivePath));
-      if (coverZipEntry) {
-        const imgBuf = await coverZipEntry.async('nodebuffer');
-        const ext = path.extname(coverItem['@_href']) || '.jpg';
-        const coverFilename = `cover_${crypto.randomBytes(8).toString('hex')}${ext}`;
-        const destCover = path.resolve(config.coversDir, coverFilename);
-        if (isPathInside(config.coversDir, destCover) && imgBuf.length > 0 && imgBuf.length < 10 * 1024 * 1024) {
-          fs.writeFileSync(destCover, imgBuf);
-          result.coverPath = `/covers/${coverFilename}`;
-        }
+    const extractedCover = await extractEpubCoverFromParsedZip(zip, opfRelPath, opfObj);
+    if (extractedCover) {
+      const coverFilename = `cover_${crypto.randomBytes(8).toString('hex')}${extractedCover.ext}`;
+      const destCover = path.resolve(config.coversDir, coverFilename);
+      if (isPathInside(config.coversDir, destCover)) {
+        fs.mkdirSync(config.coversDir, { recursive: true });
+        fs.writeFileSync(destCover, extractedCover.buffer);
+        result.coverPath = `/covers/${coverFilename}`;
       }
     }
   } catch {
