@@ -999,6 +999,15 @@ export async function deleteAdminBook(id: number): Promise<void> {
   await apiRequest(`/api/admin/books/${id}`, { method: 'DELETE' });
 }
 
+export async function batchDeleteAdminBooks(
+  bookIds: number[]
+): Promise<{ ok: boolean; deletedCount: number; deletedIds: number[] }> {
+  return apiRequest('/api/admin/books/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ bookIds }),
+  });
+}
+
 export async function uploadBookFile(file: File, target: 'catalogue' | 'inbox'): Promise<{ message?: string; book?: Book }> {
   const form = new FormData();
   form.append('file', file);

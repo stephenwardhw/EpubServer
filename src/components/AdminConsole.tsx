@@ -30,9 +30,10 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   batchAssignBooksSeries,
+  batchDeleteAdminBooks,
   batchUpdateBooksGenre,
   clearIgnoredDuplicates,
   createAdminUser,
@@ -231,6 +232,7 @@ export function AdminConsole({
   const [batchSeriesStartIndex, setBatchSeriesStartIndex] = useState('1');
   const [batchSeriesAssignNumbers, setBatchSeriesAssignNumbers] = useState(true);
   const [applyingBatchSeries, setApplyingBatchSeries] = useState(false);
+  const [deletingBatchBooks, setDeletingBatchBooks] = useState(false);
   const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
   const lastCheckedBookIdRef = useRef<number | null>(null);
   const shiftHeldRef = useRef(false);
@@ -308,6 +310,7 @@ export function AdminConsole({
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
     message: string;
+    details?: ReactNode;
     confirmLabel: string;
     tone?: 'danger' | 'warning';
     action: () => Promise<void> | void;
@@ -890,6 +893,78 @@ export function AdminConsole({
     setBatchSeriesStartIndex('1');
     setBatchSeriesAssignNumbers(true);
     setBatchSeriesModalOpen(true);
+  };
+
+  const handleBulkDeleteSelected = (visibleBooks: Book[]) => {
+    if (selectedBookIds.length === 0) return;
+    const selectedSet = new Set(selectedBookIds);
+    const orderedVisibleSelected = visibleBooks.filter((b) => selectedSet.has(b.id));
+    const visibleSelectedSet = new Set(orderedVisibleSelected.map((b) => b.id));
+    const hiddenSelected = books.filter((b) => selectedSet.has(b.id) && !visibleSelectedSet.has(b.id));
+    const booksToDelete = [...orderedVisibleSelected, ...hiddenSelected];
+    if (booksToDelete.length === 0) return;
+
+    const count = booksToDelete.length;
+    const idsToDelete = booksToDelete.map((b) => b.id);
+
+    setPendingConfirm({
+      title: `Delete ${count} Selected ${count === 1 ? 'Book' : 'Books'}`,
+      message: `Permanently delete the ${count} selected ${count === 1 ? 'book' : 'books'} listed below from the catalogue and disk? All reading progress and bookmarks for these items will also be removed. This cannot be undone.`,
+      confirmLabel: `Delete ${count} ${count === 1 ? 'Book' : 'Books'}`,
+      tone: 'danger',
+      details: (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-stone-500 dark:text-stone-400">
+            <span>Books queued for deletion</span>
+            <span className="font-mono tabular-nums">{count}</span>
+          </div>
+          <ul
+            aria-label="Books to be deleted"
+            className="max-h-56 overflow-y-auto rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-stone-900/40 divide-y divide-stone-200 dark:divide-stone-800"
+          >
+            {booksToDelete.map((book, idx) => (
+              <li
+                key={book.id}
+                className="px-3 py-2 flex items-start justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-medium text-[#1C1917] dark:text-[#F5F2EB] truncate">
+                    <span className="font-mono tabular-nums text-stone-400 mr-1.5">
+                      {idx + 1}.
+                    </span>
+                    {book.title}
+                  </p>
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400 truncate pl-4">
+                    {book.author || 'Unknown Author'} · {book.genre}
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono tabular-nums text-stone-500 dark:text-stone-400 whitespace-nowrap shrink-0 pt-0.5 uppercase">
+                  {book.format} · {formatBytes(book.fileSize)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ),
+      action: async () => {
+        setDeletingBatchBooks(true);
+        setError('');
+        try {
+          const res = await batchDeleteAdminBooks(idsToDelete);
+          const deletedSet = new Set(res.deletedIds || idsToDelete);
+          setBooks((prev) => prev.filter((b) => !deletedSet.has(b.id)));
+          setSelectedBookIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+          setEditingBook((prev) => (prev && deletedSet.has(prev.id) ? null : prev));
+          showNotice(
+            `Deleted ${res.deletedCount} ${res.deletedCount === 1 ? 'book' : 'books'} from the catalogue.`
+          );
+          await loadAdminData();
+          onCatalogChanged();
+        } finally {
+          setDeletingBatchBooks(false);
+        }
+      },
+    });
   };
 
   const handleMoveBatchSeriesBook = (index: number, delta: -1 | 1) => {
@@ -1716,7 +1791,7 @@ export function AdminConsole({
                   <select
                     id="batch-genre-select"
                     value={batchGenreChoice}
-                    disabled={applyingBatchGenre || applyingBatchSeries}
+                    disabled={applyingBatchGenre || applyingBatchSeries || deletingBatchBooks}
                     onChange={(e) => {
                       setBatchGenreChoice(e.target.value);
                       if (e.target.value !== '__new__') {
@@ -1739,7 +1814,7 @@ export function AdminConsole({
                       type="text"
                       list="existing-genres-list"
                       autoFocus
-                      disabled={applyingBatchGenre || applyingBatchSeries}
+                      disabled={applyingBatchGenre || applyingBatchSeries || deletingBatchBooks}
                       value={batchCustomGenre}
                       onChange={(e) => setBatchCustomGenre(e.target.value)}
                       placeholder="New genre name..."
@@ -1753,6 +1828,7 @@ export function AdminConsole({
                     disabled={
                       applyingBatchGenre ||
                       applyingBatchSeries ||
+                      deletingBatchBooks ||
                       !(batchGenreChoice === '__new__' ? batchCustomGenre.trim() : batchGenreChoice.trim())
                     }
                     className="px-3.5 py-1.5 font-medium rounded-lg bg-[#9A3412] text-white hover:bg-[#7C2D12] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
@@ -1765,9 +1841,9 @@ export function AdminConsole({
 
                   <button
                     type="button"
-                    disabled={applyingBatchGenre || applyingBatchSeries}
+                    disabled={applyingBatchGenre || applyingBatchSeries || deletingBatchBooks}
                     onClick={() => handleOpenBatchSeriesModal(displayedCatalogueBooks)}
-                    className="px-3.5 py-1.5 font-medium rounded-lg border border-[#9A3412]/40 dark:border-[#FDBA74]/40 bg-white dark:bg-[#1A1816] text-[#9A3412] dark:text-[#FDBA74] hover:bg-[#9A3412]/10 inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3.5 py-1.5 font-medium rounded-lg border border-[#9A3412]/40 dark:border-[#FDBA74]/40 bg-white dark:bg-[#1A1816] text-[#9A3412] dark:text-[#FDBA74] hover:bg-[#9A3412]/10 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <ListOrdered className="w-3.5 h-3.5" />
                     Make Series
@@ -1775,13 +1851,23 @@ export function AdminConsole({
 
                   <button
                     type="button"
-                    disabled={applyingBatchGenre || applyingBatchSeries}
+                    disabled={applyingBatchGenre || applyingBatchSeries || deletingBatchBooks}
+                    onClick={() => handleBulkDeleteSelected(displayedCatalogueBooks)}
+                    className="px-3.5 py-1.5 font-medium rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {deletingBatchBooks ? 'Deleting...' : 'Delete Selected'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={applyingBatchGenre || applyingBatchSeries || deletingBatchBooks}
                     onClick={() => {
                       setSelectedBookIds([]);
                       setBatchGenreChoice('');
                       setBatchCustomGenre('');
                     }}
-                    className="px-3 py-1.5 font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                    className="px-3 py-1.5 font-medium rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-50 cursor-pointer"
                   >
                     Clear
                   </button>
@@ -1799,7 +1885,7 @@ export function AdminConsole({
                           ref={selectAllCheckboxRef}
                           type="checkbox"
                           checked={allVisibleSelected}
-                          disabled={pagedCatalogueBooks.length === 0 || applyingBatchGenre || applyingBatchSeries}
+                          disabled={pagedCatalogueBooks.length === 0 || applyingBatchGenre || applyingBatchSeries || deletingBatchBooks}
                           onChange={() => handleToggleSelectAll(pagedCatalogueBooks)}
                           aria-label="Select all books on this page"
                           className="w-3.5 h-3.5 rounded border-stone-300 dark:border-stone-600 accent-[#9A3412] cursor-pointer align-middle"
@@ -1894,7 +1980,7 @@ export function AdminConsole({
                           <input
                             type="checkbox"
                             checked={isSelected}
-                            disabled={applyingBatchGenre || applyingBatchSeries}
+                            disabled={applyingBatchGenre || applyingBatchSeries || deletingBatchBooks}
                             onMouseDown={(e) => {
                               shiftHeldRef.current = e.shiftKey;
                             }}
@@ -4281,6 +4367,7 @@ export function AdminConsole({
         open={Boolean(pendingConfirm)}
         title={pendingConfirm?.title || ''}
         message={pendingConfirm?.message || ''}
+        details={pendingConfirm?.details}
         confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
         tone={pendingConfirm?.tone || 'danger'}
         busy={confirmBusy}

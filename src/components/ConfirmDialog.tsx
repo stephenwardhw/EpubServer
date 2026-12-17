@@ -1,10 +1,11 @@
 import { AlertTriangle, X } from 'lucide-react';
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 
 export interface ConfirmDialogProps {
   open: boolean;
   title: string;
   message: string;
+  details?: ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   busy?: boolean;
@@ -18,6 +19,7 @@ export function ConfirmDialog({
   open,
   title,
   message,
+  details,
   confirmLabel = 'Delete',
   cancelLabel = 'Cancel',
   busy = false,
@@ -101,7 +103,7 @@ export function ConfirmDialog({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-md rounded-xl border shadow-2xl overflow-hidden ${panelSurfaceClass}`}
+        className={`w-full ${details ? 'max-w-lg' : 'max-w-md'} rounded-xl border shadow-2xl overflow-hidden ${panelSurfaceClass}`}
       >
         <div className="p-5 sm:p-6 space-y-4">
           <div className="flex items-start justify-between gap-3">
@@ -130,6 +132,8 @@ export function ConfirmDialog({
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {details}
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
             <button

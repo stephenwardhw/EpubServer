@@ -2130,6 +2130,41 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  adminRouter.post('/books/batch-delete', async (req, res) => {
+    const rawIds: unknown[] = Array.isArray(req.body?.bookIds) ? req.body.bookIds : [];
+    const ids = Array.from(
+      new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))
+    );
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Select at least one valid book to delete.' });
+      return;
+    }
+
+    const deletedIds: number[] = [];
+    for (const id of ids) {
+      const existing = await dbGet<BookRow>('SELECT * FROM books WHERE id = ?', [id]);
+      if (!existing) continue;
+      if (existing.format === 'zip') {
+        removeAudioBundleForZip(existing.file_path);
+      }
+      if (fs.existsSync(existing.file_path) && isPathInside(config.libraryDir, existing.file_path)) {
+        fs.unlinkSync(existing.file_path);
+        pruneEmptySubdirs(path.dirname(existing.file_path), config.libraryDir);
+      }
+      await dbRun('DELETE FROM books WHERE id = ?', [id]);
+      await cleanupUnusedLocalCover(existing.cover_path);
+      deletedIds.push(id);
+    }
+
+    if (deletedIds.length === 0) {
+      res.status(404).json({ error: 'None of the selected books were found.' });
+      return;
+    }
+
+    logInfo('catalogue', `Bulk-deleted ${deletedIds.length} book(s) from library.`);
+    res.json({ ok: true, deletedCount: deletedIds.length, deletedIds });
+  });
+
   adminRouter.post('/upload', upload.single('file'), async (req, res) => {
     if (!req.file) {
       res.status(400).json({ error: 'No file uploaded.' });
