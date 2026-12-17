@@ -19,6 +19,7 @@ interface TopBarProps {
   activeRoute: 'library' | 'admin';
   onNavigate: (route: 'library' | 'admin') => void;
   onScrollToSection: (sectionId: string) => void;
+  onOpenContinueReading: () => void;
   onOpenOpds: () => void;
   onOpenAuth: () => void;
   onOpenAbout: () => void;
@@ -34,6 +35,7 @@ export function TopBar({
   activeRoute,
   onNavigate,
   onScrollToSection,
+  onOpenContinueReading,
   onOpenOpds,
   onOpenAuth,
   onOpenAbout,
@@ -144,6 +146,16 @@ export function TopBar({
               <button
                 type="button"
                 role="menuitem"
+                onClick={() => runMenuAction(onOpenContinueReading)}
+                className="w-full px-3.5 py-2 text-left text-sm text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span>{siteText.continueReadingHeading}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
                 onClick={() =>
                   runMenuAction(() => {
                     onNavigate('library');
@@ -250,8 +262,15 @@ export function TopBar({
           )}
         </div>
 
-        {/* Zone 2: 4 single-line text navigation links */}
+        {/* Zone 2: 4–5 single-line text navigation links */}
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-stone-600 dark:text-stone-300">
+          <button
+            type="button"
+            onClick={onOpenContinueReading}
+            className="hover:text-[#1C1917] dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 border-b border-transparent"
+          >
+            {siteText.continueReadingHeading}
+          </button>
           <button
             type="button"
             onClick={() => {

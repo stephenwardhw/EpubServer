@@ -792,9 +792,49 @@ async function startServer() {
       "SELECT series, COUNT(*) as count FROM books WHERE series <> '' GROUP BY series ORDER BY series ASC"
     );
 
+    const serializedBooks = books.map((b) => serializeBook(b, progressMap.get(b.id), req.user?.id));
+    let continueReading: ReturnType<typeof serializeBook>[] = [];
+
+    if (req.user) {
+      const inProgressEntries = Array.from(progressMap.entries()).filter(
+        ([, prog]) => !prog.isRead && (prog.percentage > 0 || Boolean(prog.location))
+      );
+      if (inProgressEntries.length > 0) {
+        const bookRowById = new Map<number, BookRow>(books.map((b) => [b.id, b]));
+        const missingIds = inProgressEntries
+          .map(([bookId]) => bookId)
+          .filter((bookId) => !bookRowById.has(bookId) && Number.isInteger(bookId) && bookId > 0);
+        if (missingIds.length > 0) {
+          const placeholders = missingIds.map(() => '?').join(',');
+          const extraRows = await dbAll<BookRow>(
+            `SELECT * FROM books WHERE id IN (${placeholders})`,
+            missingIds
+          );
+          for (const row of extraRows) {
+            bookRowById.set(row.id, row);
+          }
+        }
+        continueReading = inProgressEntries
+          .map(([bookId, prog]) => {
+            const row = bookRowById.get(bookId);
+            return row ? serializeBook(row, prog, req.user?.id) : null;
+          })
+          .filter((item): item is ReturnType<typeof serializeBook> => item !== null)
+          .sort((a, b) => {
+            const ta = a.progress?.updatedAt ? Date.parse(a.progress.updatedAt) : 0;
+            const tb = b.progress?.updatedAt ? Date.parse(b.progress.updatedAt) : 0;
+            const safeTa = Number.isFinite(ta) ? ta : 0;
+            const safeTb = Number.isFinite(tb) ? tb : 0;
+            if (safeTb !== safeTa) return safeTb - safeTa;
+            return b.id - a.id;
+          });
+      }
+    }
+
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      books: books.map((b) => serializeBook(b, progressMap.get(b.id), req.user?.id)),
+      books: serializedBooks,
+      continueReading,
       facets: {
         genres: genresRows.map((g) => ({ name: g.genre, count: Number(g.count) })),
         authors: authorsRows.map((a) => ({ name: a.author, count: Number(a.count) })),

@@ -230,6 +230,7 @@ export function filterOfflineCatalog(
   }
 ): {
   books: Book[];
+  continueReading: Book[];
   facets: { genres: FacetItem[]; authors: FacetItem[]; series: FacetItem[] };
 } {
   const q = String(filters.q || '').trim().toLowerCase();
@@ -256,8 +257,21 @@ export function filterOfflineCatalog(
     return true;
   });
 
+  const allWithProgress = applyPendingOfflineProgressToBooks(snapshot.books);
+  const continueReading = allWithProgress
+    .filter(
+      (b) => b.progress && !b.progress.isRead && (b.progress.percentage > 0 || Boolean(b.progress.location))
+    )
+    .sort((a, b) => {
+      const ta = parseProgressTimestampMs(a.progress?.updatedAt);
+      const tb = parseProgressTimestampMs(b.progress?.updatedAt);
+      if (tb !== ta) return tb - ta;
+      return b.id - a.id;
+    });
+
   return {
     books: applyPendingOfflineProgressToBooks(filtered),
+    continueReading,
     facets: snapshot.facets || { genres: [], authors: [], series: [] },
   };
 }

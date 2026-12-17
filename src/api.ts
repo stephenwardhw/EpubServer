@@ -371,6 +371,7 @@ export async function fetchBooks(filters: {
   format?: string;
 }): Promise<{
   books: Book[];
+  continueReading?: Book[];
   facets: { genres: FacetItem[]; authors: FacetItem[]; series: FacetItem[] };
 }> {
   const isUnfiltered =
@@ -398,6 +399,7 @@ export async function fetchBooks(filters: {
   try {
     const data = await apiRequest<{
       books: Book[];
+      continueReading?: Book[];
       facets: { genres: FacetItem[]; authors: FacetItem[]; series: FacetItem[] };
     }>(`/api/books${qs ? `?${qs}` : ''}`);
     if (isUnfiltered) {
@@ -406,6 +408,9 @@ export async function fetchBooks(filters: {
     return {
       ...data,
       books: applyPendingOfflineProgressToBooks(data.books),
+      continueReading: Array.isArray(data.continueReading)
+        ? applyPendingOfflineProgressToBooks(data.continueReading)
+        : undefined,
     };
   } catch (err) {
     const status = (err as { status?: number })?.status;

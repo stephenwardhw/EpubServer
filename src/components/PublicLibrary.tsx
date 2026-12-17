@@ -53,6 +53,7 @@ interface PublicLibraryProps {
   onOpenAuth: (reason?: string) => void;
   onUserUpdated?: (user: User) => void;
   refreshSignal: number;
+  continueReadingFocusSignal?: number;
 }
 
 function formatBytes(bytes: number): string {
@@ -83,9 +84,12 @@ export function PublicLibrary({
   onOpenAuth,
   onUserUpdated,
   refreshSignal,
+  continueReadingFocusSignal = 0,
 }: PublicLibraryProps) {
   const siteText = resolveSiteText(siteTextProp ?? meta?.siteText);
   const [books, setBooks] = useState<Book[]>([]);
+  const [continueReadingPool, setContinueReadingPool] = useState<Book[]>([]);
+  const [showEmptyContinueReading, setShowEmptyContinueReading] = useState(false);
   const [genres, setGenres] = useState<FacetItem[]>([]);
   const [authors, setAuthors] = useState<FacetItem[]>([]);
   const [seriesFacets, setSeriesFacets] = useState<FacetItem[]>([]);
@@ -197,6 +201,11 @@ export function PublicLibrary({
         });
         if (!active) return;
         setBooks(res.books);
+        if (Array.isArray(res.continueReading)) {
+          setContinueReadingPool(res.continueReading);
+        } else if (!user) {
+          setContinueReadingPool([]);
+        }
         setGenres(res.facets.genres);
         setAuthors(res.facets.authors);
         setSeriesFacets(res.facets.series || []);
@@ -221,8 +230,20 @@ export function PublicLibrary({
 
   useEffect(() => {
     setRememberedResumeBook(null);
+    setContinueReadingPool([]);
+    setShowEmptyContinueReading(false);
     setSelectedBook(null);
   }, [user?.id]);
+
+  useEffect(() => {
+    if (continueReadingFocusSignal <= 0) return;
+    setShowEmptyContinueReading(true);
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById('continue-reading');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [continueReadingFocusSignal]);
 
   useEffect(() => {
     const nextUserId = user?.id ?? null;
@@ -256,6 +277,7 @@ export function PublicLibrary({
   useEffect(() => {
     const syncLocalProgress = () => {
       setBooks((prev) => applyPendingOfflineProgressToBooks(prev));
+      setContinueReadingPool((prev) => applyPendingOfflineProgressToBooks(prev));
       setSelectedBook((prev) =>
         prev ? { ...prev, progress: resolveEffectiveBookProgress(prev) } : prev
       );
@@ -328,6 +350,7 @@ export function PublicLibrary({
     try {
       await clearReadingProgress(book.id);
       setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, progress: null } : b)));
+      setContinueReadingPool((prev) => prev.filter((b) => b.id !== book.id));
       setSelectedBook((prev) => (prev && prev.id === book.id ? { ...prev, progress: null } : prev));
       setRememberedResumeBook((prev) => (prev && prev.id === book.id ? null : prev));
     } catch (err) {
@@ -349,6 +372,12 @@ export function PublicLibrary({
         updatedAt: res.updatedAt,
       };
       setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, progress: nextProgress } : b)));
+      setContinueReadingPool((prev) => {
+        if (nextProgress.isRead) {
+          return prev.filter((b) => b.id !== book.id);
+        }
+        return prev.map((b) => (b.id === book.id ? { ...b, progress: nextProgress } : b));
+      });
       setSelectedBook((prev) => (prev && prev.id === book.id ? { ...prev, progress: nextProgress } : prev));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update read status.');
@@ -402,7 +431,8 @@ export function PublicLibrary({
     selectedFormat === 'all';
 
   const latestInProgressBooks = useMemo(() => {
-    return books
+    const source = user && continueReadingPool.length > 0 ? continueReadingPool : books;
+    return source
       .filter(
         (b) =>
           b.progress &&
@@ -415,7 +445,7 @@ export function PublicLibrary({
         if (tb !== ta) return tb - ta;
         return b.id - a.id;
       });
-  }, [books]);
+  }, [books, continueReadingPool, user]);
 
   useEffect(() => {
     if (!isUnfiltered || loading || authRequiredError) return;
@@ -423,6 +453,9 @@ export function PublicLibrary({
   }, [isUnfiltered, loading, authRequiredError, latestInProgressBooks]);
 
   const lastReadingBook = useMemo(() => {
+    if (user && continueReadingPool.length > 0) {
+      return latestInProgressBooks[0] || null;
+    }
     if (isUnfiltered) {
       return latestInProgressBooks[0] || null;
     }
@@ -436,7 +469,7 @@ export function PublicLibrary({
       return null;
     }
     return { ...candidate, progress: effective };
-  }, [isUnfiltered, latestInProgressBooks, rememberedResumeBook, books]);
+  }, [user, continueReadingPool.length, isUnfiltered, latestInProgressBooks, rememberedResumeBook, books]);
 
   const continueReadingBooks = useMemo(() => {
     if (!user) return [];
@@ -549,9 +582,9 @@ export function PublicLibrary({
           </div>
         </section>
 
-        {/* Continue Reading Shelf (Signed-In Users) */}
-        {user && isUnfiltered && !loading && !authRequiredError && continueReadingBooks.length > 0 && (
-          <section aria-label="Continue Reading" className="space-y-4">
+        {/* Continue Reading Shelf (Signed-In Users, stays visible when filtering) */}
+        {user && !authRequiredError && (continueReadingBooks.length > 0 || showEmptyContinueReading) && (
+          <section id="continue-reading" aria-label="Continue Reading" className="scroll-mt-20 space-y-4">
             <div className="flex items-baseline justify-between border-b border-stone-200 dark:border-stone-800 pb-2.5">
               <div className="flex items-baseline gap-3">
                 <h2 className="font-serif text-2xl font-medium text-[#1C1917] dark:text-[#F5F2EB]">
@@ -561,10 +594,28 @@ export function PublicLibrary({
                   Synced for {user.username}
                 </span>
               </div>
-              <span className="text-xs font-mono tabular-nums text-stone-400">
-                {continueReadingBooks.length} {continueReadingBooks.length === 1 ? 'volume' : 'volumes'}
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-mono tabular-nums text-stone-400">
+                  {continueReadingBooks.length} {continueReadingBooks.length === 1 ? 'volume' : 'volumes'}
+                </span>
+                {continueReadingBooks.length === 0 && showEmptyContinueReading && (
+                  <button
+                    type="button"
+                    onClick={() => setShowEmptyContinueReading(false)}
+                    aria-label="Hide empty Continue Reading shelf"
+                    className="p-1 rounded-md text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
+
+            {continueReadingBooks.length === 0 ? (
+              <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1A1816] px-5 py-6 text-sm text-stone-600 dark:text-stone-400">
+                No volumes in progress yet. Open any EPUB, PDF, or audiobook below to add it to your {siteText.continueReadingHeading} shelf.
+              </div>
+            ) : (
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               {continueReadingBooks.map((book) => {
@@ -662,13 +713,14 @@ export function PublicLibrary({
                 );
               })}
             </div>
+            )}
           </section>
         )}
 
         {/* Full-Width Search & Filter Ribbon */}
         <section
           id="catalog-shelf"
-          className="border-y border-stone-200 dark:border-stone-800 py-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4"
+          className="scroll-mt-20 border-y border-stone-200 dark:border-stone-800 py-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4"
         >
           <div className="relative w-full xl:w-auto xl:flex-1 xl:min-w-[300px] xl:max-w-xl">
             <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -760,7 +812,7 @@ export function PublicLibrary({
         </section>
 
         {/* Genre Browse Tabs (Single Row, Largest Counts First + Overflow Dropdown) */}
-        <section id="genre-browse" className="space-y-6">
+        <section id="genre-browse" className="scroll-mt-20 space-y-6">
           <div className="flex items-center justify-between gap-4 relative">
             {/* Hidden measurement strip for dynamic single-row fitting */}
             <div

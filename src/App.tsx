@@ -69,6 +69,7 @@ export default function App() {
   const [verificationNotice, setVerificationNotice] = useState<string>('');
   const [syncBannerMessage, setSyncBannerMessage] = useState<string>('');
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [continueReadingFocusSignal, setContinueReadingFocusSignal] = useState(0);
 
   const openAuthModal = (mode?: 'login' | 'register' | 'setup-admin', reason = '', initialError = '') => {
     const resolvedMode =
@@ -229,6 +230,19 @@ export default function App() {
     }, 60);
   };
 
+  const handleOpenContinueReading = () => {
+    if (!user) {
+      openAuthModal(
+        hasAdmin ? 'login' : 'setup-admin',
+        `Sign in to view your ${siteText.continueReadingHeading} shelf.`
+      );
+      return;
+    }
+    navigate('library');
+    setContinueReadingFocusSignal((n) => n + 1);
+    scrollToSection('continue-reading');
+  };
+
   const handleSignOut = async () => {
     setActiveBook(null);
     await logoutAccount();
@@ -253,6 +267,7 @@ export default function App() {
         activeRoute={route}
         onNavigate={navigate}
         onScrollToSection={scrollToSection}
+        onOpenContinueReading={handleOpenContinueReading}
         onOpenOpds={() => setShowOpdsModal(true)}
         onOpenAuth={() => openAuthModal()}
         onOpenAbout={() => {
@@ -329,6 +344,7 @@ export default function App() {
           onOpenAuth={(reason) => openAuthModal(hasAdmin ? 'login' : 'setup-admin', reason)}
           onUserUpdated={(updatedUser) => setUser(updatedUser)}
           refreshSignal={refreshSignal}
+          continueReadingFocusSignal={continueReadingFocusSignal}
         />
       )}
 
