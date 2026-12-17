@@ -106,7 +106,7 @@ type AdminSection =
 type CatalogueSortKey = 'title' | 'author' | 'series' | 'genre' | 'format' | 'addedAt' | 'fileSize';
 
 const BOOK_UPLOAD_ACCEPT =
-  '.epub,.pdf,.zip,.ZIP,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav,application/zip,application/x-zip-compressed,application/x-zip,application/epub+zip,application/pdf,audio/*';
+  '.epub,.EPUB,.kepub,.kepub.epub,.epub3,.pdf,.zip,.ZIP,.m4b,.m4a,.mp3,.ogg,.oga,.opus,.flac,.aac,.wav,application/zip,application/x-zip-compressed,application/x-zip,application/epub+zip,application/x-epub+zip,application/pdf,audio/*';
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';

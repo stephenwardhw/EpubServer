@@ -1,4 +1,4 @@
-import ePub, { EpubCFI, type Book as EpubJsBook, type NavItem, type Rendition } from 'epubjs';
+import { EpubCFI, type Book as EpubJsBook, type NavItem, type Rendition } from 'epubjs';
 import {
   Bookmark,
   BookOpen,
@@ -54,6 +54,7 @@ import {
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { countWordsInText, formatRemainingDuration, useReadingMetrics } from '../hooks/useReadingMetrics';
 import type { Book, DictionaryLookupResult, EpubBookmark } from '../types';
+import { openPreparedEpub } from '../utils/epubSupport';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface EpubReaderModalProps {
@@ -658,15 +659,26 @@ interface MatchedChapterInfo {
   label: string;
 }
 
+function normalizeTocComparePath(rawHref: string): string {
+  const withoutHash = rawHref.split('#')[0].split('?')[0].trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  try {
+    return decodeURIComponent(withoutHash);
+  } catch {
+    return withoutHash;
+  }
+}
+
+const TOC_DEPTH_INDENT_CLASSES = ['pl-2.5', 'pl-5', 'pl-8', 'pl-10', 'pl-12', 'pl-14'] as const;
+
 function findChapterForHref(items: NavItem[], href: string): MatchedChapterInfo | null {
   if (!href || items.length === 0) return null;
-  const cleanHref = href.split('#')[0];
+  const cleanHref = normalizeTocComparePath(href);
   let fallbackMatch: MatchedChapterInfo | null = null;
 
   const visit = (list: NavItem[]): MatchedChapterInfo | null => {
     for (const item of list) {
-      const itemFull = item.href || '';
-      const itemBase = itemFull.split('#')[0];
+      const itemFull = (item.href || '').trim();
+      const itemBase = normalizeTocComparePath(itemFull);
       if (itemBase) {
         const info: MatchedChapterInfo = {
           id: item.id || itemFull,
@@ -709,7 +721,7 @@ function flattenTocItems(
       key: `${item.id || item.href || 'toc'}-${depth}-${idx}`,
     });
     if (item.subitems && item.subitems.length > 0) {
-      result.push(...flattenTocItems(item.subitems, Math.min(depth + 1, 3)));
+      result.push(...flattenTocItems(item.subitems, depth + 1));
     }
   });
   return result;
@@ -1472,8 +1484,18 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         });
         if (!active || !viewerRef.current) return;
 
-        mountedBook = ePub(buffer);
+        const [{ book: openedBook, toc: resolvedToc }, cachedLocationsJson] = await Promise.all([
+          openPreparedEpub(buffer),
+          loadCachedEpubLocations(book.id, book.fileSize),
+        ]);
+        if (!active || !viewerRef.current) {
+          openedBook.destroy();
+          return;
+        }
+
+        mountedBook = openedBook;
         epubBookRef.current = mountedBook;
+        setToc(resolvedToc);
 
         const initialSpread = twoPageView ? 'always' : 'none';
         const rendition = mountedBook.renderTo(viewerRef.current, {
@@ -1891,15 +1913,6 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           });
         });
 
-        await mountedBook.ready;
-        const [nav, cachedLocationsJson] = await Promise.all([
-          mountedBook.loaded.navigation,
-          loadCachedEpubLocations(book.id, book.fileSize),
-        ]);
-        if (active) {
-          setToc(nav.toc || []);
-        }
-
         let loadedCachedLocations = false;
         if (cachedLocationsJson) {
           try {
@@ -1933,7 +1946,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
             }
           }
 
-          const matched = findChapterForHref(nav.toc || [], href);
+          const matched = findChapterForHref(resolvedToc, href);
           if (matched) {
             setCurrentChapter(matched.label);
             setCurrentChapterHref(matched.href);
@@ -2100,7 +2113,16 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           }
         });
 
-        await rendition.display(targetInitialLocation);
+        try {
+          await rendition.display(targetInitialLocation);
+        } catch {
+          if (!active) return;
+          if (targetInitialLocation) {
+            await rendition.display();
+          } else {
+            throw new Error('Unable to render initial EPUB chapter.');
+          }
+        }
         if (!active) return;
 
         // Wait briefly for web fonts inside the iframe to finish loading, then re-anchor if column pagination shifted
@@ -2124,7 +2146,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
           if (targetInitialLocation && !userHasNavigatedRef.current) {
             const postFontLoc = rendition.currentLocation() as unknown as RenditionLocationLike | null;
             if (!postFontLoc?.start?.cfi || postFontLoc.start.cfi !== targetInitialLocation) {
-              await rendition.display(targetInitialLocation);
+              await rendition.display(targetInitialLocation).catch(() => {});
               if (!active) return;
             }
           }
@@ -2150,7 +2172,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
         const settledSectionIndex = typeof settledLoc?.start?.index === 'number' ? settledLoc.start.index : -1;
         const settledSectionWords =
           settledSectionIndex >= 0 ? (sectionWordsMapRef.current.get(settledSectionIndex) ?? 0) : 0;
-        const settledMatched = findChapterForHref(nav.toc || [], settledHref);
+        const settledMatched = findChapterForHref(resolvedToc, settledHref);
         if (settledMatched) {
           setCurrentChapter(settledMatched.label);
           setCurrentChapterHref(settledMatched.href);
@@ -2230,7 +2252,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                 const sWords = sIdx >= 0 ? (sectionWordsMapRef.current.get(sIdx) ?? 0) : 0;
                 const chLoc = extractChapterLocation(currentLoc);
                 if (chLoc) setChapterLocation(chLoc);
-                const matched = findChapterForHref(nav.toc || [], href);
+                const matched = findChapterForHref(resolvedToc, href);
                 if (matched) {
                   setCurrentChapter(matched.label);
                   setCurrentChapterHref(matched.href);
@@ -3636,7 +3658,23 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                 ) : (
                   <ul className="space-y-1">
                     {flattenTocItems(toc).map(({ item, depth, key }) => {
-                      const isActiveChapter = Boolean(currentChapterHref && item.href === currentChapterHref);
+                      const indentClass =
+                        TOC_DEPTH_INDENT_CLASSES[Math.min(depth, TOC_DEPTH_INDENT_CLASSES.length - 1)];
+                      const itemHref = (item.href || '').trim();
+                      const labelText = item.label.trim() || 'Section';
+                      if (!itemHref) {
+                        return (
+                          <li key={key}>
+                            <div
+                              className={`w-full text-left pt-2.5 pb-1 pr-2.5 text-[11px] font-mono uppercase tracking-wider opacity-65 truncate select-none ${indentClass}`}
+                              title={labelText}
+                            >
+                              {labelText}
+                            </div>
+                          </li>
+                        );
+                      }
+                      const isActiveChapter = Boolean(currentChapterHref && itemHref === currentChapterHref);
                       return (
                         <li key={key}>
                           <button
@@ -3646,12 +3684,11 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                             onClick={() => {
                               userHasNavigatedRef.current = true;
                               pendingJumpResetRef.current = true;
-                              renditionRef.current?.display(item.href);
+                              void renditionRef.current?.display(itemHref).catch(() => {});
                               setShowToc(false);
                             }}
-                            className={`w-full text-left py-2 pr-2.5 text-sm rounded-lg transition-colors cursor-pointer truncate ${
-                              depth === 0 ? 'pl-2.5' : depth === 1 ? 'pl-5' : 'pl-8'
-                            } ${
+                            title={labelText}
+                            className={`w-full text-left py-2 pr-2.5 text-sm rounded-lg transition-colors cursor-pointer truncate ${indentClass} ${
                               isActiveChapter
                                 ? theme === 'night'
                                   ? 'bg-[#9A3412]/30 text-[#FDBA74] border-l-2 border-[#FDBA74] font-semibold'
@@ -3659,7 +3696,7 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                                 : 'hover:bg-black/5 dark:hover:bg-white/10'
                             }`}
                           >
-                            {item.label.trim()}
+                            {labelText}
                           </button>
                         </li>
                       );

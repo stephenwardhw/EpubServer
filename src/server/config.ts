@@ -176,10 +176,11 @@ export function pruneEmptySubdirs(dir: string, rootDir: string): void {
 
 export type BookFormat = 'epub' | 'pdf' | 'm4b' | 'm4a' | 'mp3' | 'ogg' | 'opus' | 'flac' | 'aac' | 'wav' | 'zip';
 
+export const EPUB_EXTENSIONS = ['.epub', '.kepub', '.epub3'] as const;
 export const AUDIOBOOK_FILE_EXTENSIONS = ['.m4b', '.m4a', '.mp3', '.ogg', '.oga', '.opus', '.flac', '.aac', '.wav'] as const;
 export const AUDIOBOOK_FORMATS = ['m4b', 'm4a', 'mp3', 'ogg', 'opus', 'flac', 'aac', 'wav', 'zip'] as const;
 export const AUDIOBOOK_EXTENSIONS = [...AUDIOBOOK_FILE_EXTENSIONS, '.zip'] as const;
-export const SUPPORTED_BOOK_EXTENSIONS = ['.epub', '.pdf', ...AUDIOBOOK_EXTENSIONS] as const;
+export const SUPPORTED_BOOK_EXTENSIONS = [...EPUB_EXTENSIONS, '.pdf', ...AUDIOBOOK_EXTENSIONS] as const;
 
 export function isAudiobookFormat(format: string | undefined): boolean {
   const lower = String(format || '').toLowerCase();
@@ -188,7 +189,9 @@ export function isAudiobookFormat(format: string | undefined): boolean {
 
 export function getFormatFromExtension(ext: string): BookFormat | null {
   const clean = ext.toLowerCase().trim();
-  if (clean === '.epub') return 'epub';
+  if (clean === '.epub' || clean === '.kepub' || clean === '.epub3' || clean.endsWith('.kepub.epub')) {
+    return 'epub';
+  }
   if (clean === '.pdf') return 'pdf';
   if (clean === '.m4b') return 'm4b';
   if (clean === '.m4a') return 'm4a';

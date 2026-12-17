@@ -2157,7 +2157,7 @@ async function startServer() {
       } else if (isAudiobookFormat(format)) {
         localMeta = await extractLocalAudioMetadata(uploadedTempPath, original);
       } else {
-        localMeta = await extractLocalEpubMetadata(uploadedTempPath);
+        localMeta = await extractLocalEpubMetadata(uploadedTempPath, original);
       }
 
       const { metadata, enriched } = await enrichMetadataOnline(localMeta);

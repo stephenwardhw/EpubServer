@@ -134,6 +134,53 @@ async function readZipImageEntry(
   return { buffer: imgBuf, ext, mimeType: imageExtensionToMimeType(ext) };
 }
 
+function extractSvgRasterImageRef(svgText: string): string | null {
+  const match = svgText.match(/<image\b[^>]*\b(?:xlink:)?href\s*=\s*(['"])([^'"]+)\1/i);
+  if (!match?.[2]) return null;
+  const href = match[2].trim();
+  if (!href || href.startsWith('data:')) return null;
+  return href;
+}
+
+async function resolveOpfRelPath(zip: JSZip): Promise<string | null> {
+  const containerFile = findZipEntry(zip, 'META-INF/container.xml');
+  if (containerFile) {
+    try {
+      const containerXml = await containerFile.async('text');
+      const containerObj = xmlParser.parse(containerXml) as {
+        container?: {
+          rootfiles?: {
+            rootfile?:
+              | { '@_full-path'?: string; '@_media-type'?: string }
+              | Array<{ '@_full-path'?: string; '@_media-type'?: string }>;
+          };
+        };
+      };
+      const rf = containerObj.container?.rootfiles?.rootfile;
+      const list = Array.isArray(rf) ? rf : rf ? [rf] : [];
+      const preferred =
+        list.find(
+          (item) =>
+            item?.['@_full-path'] &&
+            String(item['@_media-type'] || '').toLowerCase().includes('oebps-package')
+        ) || list.find((item) => item?.['@_full-path']);
+      const opfPath = preferred?.['@_full-path']?.trim();
+      if (opfPath && findZipEntry(zip, opfPath)) {
+        return opfPath;
+      }
+    } catch {
+      // Fall through to *.opf scan
+    }
+  }
+
+  for (const [key, entry] of Object.entries(zip.files)) {
+    if (!entry.dir && key.toLowerCase().endsWith('.opf')) {
+      return key;
+    }
+  }
+  return null;
+}
+
 async function extractEpubCoverFromParsedZip(
   zip: JSZip,
   opfRelPath: string,
@@ -182,12 +229,34 @@ async function extractEpubCoverFromParsedZip(
     const resolved = resolveZipRelativePath(baseDir, href);
     if (!resolved || triedPaths.has(resolved)) return null;
     triedPaths.add(resolved);
-    return readZipImageEntry(zip, resolved);
+    const raster = await readZipImageEntry(zip, resolved);
+    if (raster) return raster;
+
+    // Safely inspect SVG cover wrappers (such as Standard Ebooks images/cover.svg) for a nested raster <image>
+    if (resolved.toLowerCase().endsWith('.svg')) {
+      const svgEntry = findZipEntry(zip, resolved);
+      if (svgEntry) {
+        const svgText = await svgEntry.async('text');
+        const innerHref = extractSvgRasterImageRef(svgText);
+        if (innerHref) {
+          const nestedResolved = resolveZipRelativePath(path.posix.dirname(resolved), innerHref);
+          if (nestedResolved && !triedPaths.has(nestedResolved)) {
+            triedPaths.add(nestedResolved);
+            return readZipImageEntry(zip, nestedResolved);
+          }
+        }
+      }
+    }
+    return null;
   };
 
-  // 1. EPUB 3 properties="cover-image"
+  // 1. EPUB 3 properties="cover-image" (supports space-separated properties and SVG wrappers)
   for (const item of imageItems) {
-    if (String(item['@_properties'] || '').toLowerCase().includes('cover-image') && item['@_href']) {
+    const props = String(item['@_properties'] || '')
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (props.includes('cover-image') && item['@_href']) {
       const hit = await tryImageHref(opfDir, item['@_href']);
       if (hit) return hit;
     }
@@ -276,6 +345,16 @@ async function extractEpubCoverFromParsedZip(
     }
   }
 
+  // 6. Direct archive scan fallback for un-manifested raster cover.* images
+  for (const [key, entry] of Object.entries(zip.files)) {
+    if (entry.dir) continue;
+    const base = path.posix.basename(key).toLowerCase();
+    if (base.startsWith('cover.') && /\.(jpe?g|png|webp|gif)$/i.test(base) && !triedPaths.has(key)) {
+      const hit = await readZipImageEntry(zip, key);
+      if (hit) return hit;
+    }
+  }
+
   return null;
 }
 
@@ -286,14 +365,7 @@ export async function extractEpubCoverImage(
     if (!filePath || !fs.existsSync(filePath)) return null;
     const data = fs.readFileSync(filePath);
     const zip = await JSZip.loadAsync(data);
-    const containerFile = findZipEntry(zip, 'META-INF/container.xml');
-    if (!containerFile) return null;
-    const containerXml = await containerFile.async('text');
-    const containerObj = xmlParser.parse(containerXml) as {
-      container?: { rootfiles?: { rootfile?: { '@_full-path'?: string } | Array<{ '@_full-path'?: string }> } };
-    };
-    const rf = containerObj.container?.rootfiles?.rootfile;
-    const opfRelPath = Array.isArray(rf) ? rf[0]?.['@_full-path'] : rf?.['@_full-path'];
+    const opfRelPath = await resolveOpfRelPath(zip);
     if (!opfRelPath) return null;
 
     const opfFile = findZipEntry(zip, opfRelPath);
@@ -317,6 +389,62 @@ function cleanText(val: unknown): string {
     return cleanText(val[0]);
   }
   return '';
+}
+
+function pickPreferredTitle(
+  rawTitle: unknown,
+  refinementsByTarget: Map<string, Record<string, string>>
+): string {
+  const list = Array.isArray(rawTitle) ? rawTitle : rawTitle ? [rawTitle] : [];
+  if (list.length === 0) return '';
+  if (list.length === 1) return cleanText(list[0]);
+
+  for (const item of list) {
+    if (typeof item === 'object' && item !== null) {
+      const id = String((item as Record<string, unknown>)['@_id'] || '');
+      const refinedType = id ? refinementsByTarget.get(id)?.['title-type']?.toLowerCase() : '';
+      if (refinedType === 'main') {
+        const text = cleanText(item);
+        if (text) return text;
+      }
+    }
+  }
+
+  for (const item of list) {
+    if (typeof item === 'object' && item !== null) {
+      const id = String((item as Record<string, unknown>)['@_id'] || '').toLowerCase();
+      if (id === 'title' || id === 'main-title') {
+        const text = cleanText(item);
+        if (text) return text;
+      }
+    }
+  }
+
+  return cleanText(list[0]);
+}
+
+function pickPreferredAuthor(
+  rawCreator: unknown,
+  refinementsByTarget: Map<string, Record<string, string>>
+): string {
+  const list = Array.isArray(rawCreator) ? rawCreator : rawCreator ? [rawCreator] : [];
+  if (list.length === 0) return '';
+  if (list.length === 1) return cleanText(list[0]);
+
+  for (const item of list) {
+    if (typeof item === 'object' && item !== null) {
+      const rec = item as Record<string, unknown>;
+      const attrRole = String(rec['@_role'] || '').toLowerCase();
+      const id = String(rec['@_id'] || '');
+      const refinedRole = id ? refinementsByTarget.get(id)?.role?.toLowerCase() : '';
+      if (attrRole === 'aut' || refinedRole === 'aut') {
+        const text = cleanText(item);
+        if (text) return text;
+      }
+    }
+  }
+
+  return cleanText(list[0]);
 }
 
 function normalizeGenre(subjects: string[]): string {
@@ -346,15 +474,20 @@ function normalizeGenre(subjects: string[]): string {
 }
 
 export function inferFromFilename(filename: string): { title: string; author: string } {
-  const base = path.basename(filename, path.extname(filename)).replace(/_/g, ' ').trim();
-  const dashSplit = base.split(' - ');
+  let cleanBase = path.basename(filename);
+  cleanBase = cleanBase
+    .replace(/\.(kepub\.epub|epub3|kepub|epub|pdf|m4b|m4a|mp3|ogg|oga|opus|flac|aac|wav|zip)$/i, '')
+    .replace(/_advanced$/i, '')
+    .replace(/_/g, ' ')
+    .trim();
+  const dashSplit = cleanBase.split(' - ');
   if (dashSplit.length >= 2) {
     return {
       author: dashSplit[0].trim() || 'Unknown Author',
-      title: dashSplit.slice(1).join(' - ').trim() || base,
+      title: dashSplit.slice(1).join(' - ').trim() || cleanBase,
     };
   }
-  const parenMatch = base.match(/^(.+?)\s*\(([^)]+)\)$/);
+  const parenMatch = cleanBase.match(/^(.+?)\s*\(([^)]+)\)$/);
   if (parenMatch) {
     return {
       title: parenMatch[1].trim(),
@@ -362,7 +495,7 @@ export function inferFromFilename(filename: string): { title: string; author: st
     };
   }
   return {
-    title: base || 'Untitled Volume',
+    title: cleanBase || 'Untitled Volume',
     author: 'Unknown Author',
   };
 }
@@ -391,8 +524,11 @@ function parseSeriesTag(raw: string): { series: string; seriesIndex: number | nu
   return { series: cleaned, seriesIndex: null };
 }
 
-export async function extractLocalEpubMetadata(filePath: string): Promise<ExtractedMetadata> {
-  const fallback = inferFromFilename(filePath);
+export async function extractLocalEpubMetadata(
+  filePath: string,
+  originalFilename?: string
+): Promise<ExtractedMetadata> {
+  const fallback = inferFromFilename(originalFilename || filePath);
   const result: ExtractedMetadata = {
     title: fallback.title,
     author: fallback.author,
@@ -412,15 +548,7 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
     const data = fs.readFileSync(filePath);
     const zip = await JSZip.loadAsync(data);
 
-    const containerFile = findZipEntry(zip, 'META-INF/container.xml');
-    if (!containerFile) return result;
-    const containerXml = await containerFile.async('text');
-    const containerObj = xmlParser.parse(containerXml) as {
-      container?: { rootfiles?: { rootfile?: { '@_full-path'?: string } | Array<{ '@_full-path'?: string }> } };
-    };
-
-    const rf = containerObj.container?.rootfiles?.rootfile;
-    const opfRelPath = Array.isArray(rf) ? rf[0]?.['@_full-path'] : rf?.['@_full-path'];
+    const opfRelPath = await resolveOpfRelPath(zip);
     if (!opfRelPath) return result;
 
     const opfFile = findZipEntry(zip, opfRelPath);
@@ -431,44 +559,12 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
     };
 
     const meta = opfObj.package?.metadata;
-    if (meta) {
-      const title = cleanText(meta.title);
-      if (title) result.title = title;
-
-      const author = cleanText(meta.creator);
-      if (author) result.author = author;
-
-      const desc = cleanText(meta.description);
-      if (desc) result.description = desc.slice(0, 1200);
-
-      const lang = cleanText(meta.language);
-      if (lang) result.language = lang.slice(0, 16);
-
-      const dateRaw = cleanText(meta.date);
-      const yearMatch = dateRaw.match(/\d{4}/);
-      if (yearMatch) result.publishedYear = yearMatch[0];
-
-      const rawSubjects = Array.isArray(meta.subject)
-        ? meta.subject.map((s) => cleanText(s)).filter(Boolean)
-        : [cleanText(meta.subject)].filter(Boolean);
-      if (rawSubjects.length > 0) {
-        result.genre = normalizeGenre(rawSubjects);
-      }
-
-      const ids = Array.isArray(meta.identifier) ? meta.identifier : [meta.identifier];
-      for (const idItem of ids) {
-        const val = cleanText(idItem);
-        if (val && /^(97[89])?\d{9}[\dXx]$/.test(val.replace(/[-\s]/g, ''))) {
-          result.isbn = val;
-          break;
-        }
-      }
-    }
+    const refinementsByTarget = new Map<string, Record<string, string>>();
+    const epub3Collections = new Map<string, string>();
+    const epub3Positions = new Map<string, number>();
 
     if (meta && typeof meta === 'object' && 'meta' in meta) {
       const metas = Array.isArray(meta.meta) ? meta.meta : [meta.meta];
-      const epub3Collections = new Map<string, string>();
-      const epub3Positions = new Map<string, number>();
 
       for (const m of metas) {
         if (typeof m !== 'object' || m === null) continue;
@@ -479,6 +575,12 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
         const attrId = String(rec['@_id'] || '');
         const attrRefines = String(rec['@_refines'] || '').replace(/^#/, '');
         const textVal = cleanText(rec);
+
+        if (attrRefines && attrProp && textVal) {
+          const existing = refinementsByTarget.get(attrRefines) || {};
+          existing[attrProp] = textVal;
+          refinementsByTarget.set(attrRefines, existing);
+        }
 
         if (attrName === 'calibre:series' && attrContent) {
           result.series = attrContent.slice(0, 200);
@@ -506,6 +608,40 @@ export async function extractLocalEpubMetadata(filePath: string): Promise<Extrac
           if (result.seriesIndex === null && epub3Positions.has(firstEntry[0])) {
             result.seriesIndex = epub3Positions.get(firstEntry[0]) ?? null;
           }
+        }
+      }
+    }
+
+    if (meta) {
+      const title = pickPreferredTitle(meta.title, refinementsByTarget);
+      if (title) result.title = title;
+
+      const author = pickPreferredAuthor(meta.creator, refinementsByTarget);
+      if (author) result.author = author;
+
+      const desc = cleanText(meta.description);
+      if (desc) result.description = desc.slice(0, 1200);
+
+      const lang = cleanText(meta.language);
+      if (lang) result.language = lang.slice(0, 16);
+
+      const dateRaw = cleanText(meta.date);
+      const yearMatch = dateRaw.match(/\d{4}/);
+      if (yearMatch) result.publishedYear = yearMatch[0];
+
+      const rawSubjects = Array.isArray(meta.subject)
+        ? meta.subject.map((s) => cleanText(s)).filter(Boolean)
+        : [cleanText(meta.subject)].filter(Boolean);
+      if (rawSubjects.length > 0) {
+        result.genre = normalizeGenre(rawSubjects);
+      }
+
+      const ids = Array.isArray(meta.identifier) ? meta.identifier : [meta.identifier];
+      for (const idItem of ids) {
+        const val = cleanText(idItem);
+        if (val && /^(97[89])?\d{9}[\dXx]$/.test(val.replace(/[-\s]/g, ''))) {
+          result.isbn = val;
+          break;
         }
       }
     }
