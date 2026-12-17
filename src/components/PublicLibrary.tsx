@@ -34,6 +34,7 @@ import {
 import { isAudiobookFormat, type Book, type FacetItem, type ServerMeta, type SiteTextConfig, type User } from '../types';
 import { resolveSiteText } from '../siteText';
 import { BookCover } from './BookCover';
+import { ConfirmDialog } from './ConfirmDialog';
 
 type PageSizeOption = 10 | 25 | 50 | 100 | 'all';
 
@@ -96,6 +97,10 @@ export function PublicLibrary({
   const [pageSize, setPageSize] = useState<PageSizeOption>(25);
   const [currentPage, setCurrentPage] = useState(1);
   const [clearingProgressId, setClearingProgressId] = useState<number | null>(null);
+  const [confirmClearTarget, setConfirmClearTarget] = useState<{
+    book: Book;
+    source: 'shelf' | 'details';
+  } | null>(null);
   const [togglingReadId, setTogglingReadId] = useState<number | null>(null);
   const [cachingBookId, setCachingBookId] = useState<number | null>(null);
   const [rememberedResumeBook, setRememberedResumeBook] = useState<Book | null>(null);
@@ -519,7 +524,7 @@ export function PublicLibrary({
                           <button
                             type="button"
                             disabled={clearingProgressId === book.id}
-                            onClick={() => void handleClearProgress(book)}
+                            onClick={() => setConfirmClearTarget({ book, source: 'shelf' })}
                             title="Remove from Continue Reading"
                             aria-label={`Remove ${book.title} from Continue Reading`}
                             className="p-1 -mr-1 -mt-0.5 rounded-md text-stone-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
@@ -1446,7 +1451,7 @@ export function PublicLibrary({
                             <button
                               type="button"
                               disabled={clearingProgressId === selectedBook.id}
-                              onClick={() => void handleClearProgress(selectedBook)}
+                              onClick={() => setConfirmClearTarget({ book: selectedBook, source: 'details' })}
                               className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 cursor-pointer"
                             >
                               <RotateCcw className="w-3 h-3" />
@@ -1623,6 +1628,30 @@ export function PublicLibrary({
           </div>
         </div>
       </footer>
+
+      <ConfirmDialog
+        open={Boolean(confirmClearTarget)}
+        title={
+          confirmClearTarget?.source === 'details'
+            ? 'Reset Reading Progress'
+            : 'Remove from Continue Reading'
+        }
+        message={
+          confirmClearTarget?.source === 'details'
+            ? `Reset your saved reading progress and read status for "${confirmClearTarget.book.title}" back to 0%?`
+            : `Clear your saved reading progress for "${confirmClearTarget?.book.title}" and remove it from your Continue Reading shelf?`
+        }
+        confirmLabel={confirmClearTarget?.source === 'details' ? 'Reset Progress' : 'Remove'}
+        busy={Boolean(confirmClearTarget && clearingProgressId === confirmClearTarget.book.id)}
+        onConfirm={async () => {
+          if (!confirmClearTarget) return;
+          await handleClearProgress(confirmClearTarget.book);
+          setConfirmClearTarget(null);
+        }}
+        onCancel={() => {
+          if (clearingProgressId === null) setConfirmClearTarget(null);
+        }}
+      />
     </div>
   );
 }

@@ -54,6 +54,7 @@ import {
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { countWordsInText, formatRemainingDuration, useReadingMetrics } from '../hooks/useReadingMetrics';
 import type { Book, DictionaryLookupResult, EpubBookmark } from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface EpubReaderModalProps {
   book: Book;
@@ -896,13 +897,20 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
   } | null>(null);
   const pendingJumpResetRef = useRef<boolean>(false);
   const [flipAnim, setFlipAnim] = useState<{ dir: 'next' | 'prev'; id: number } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    action: () => Promise<void> | void;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const {
     summary: readingMetrics,
     recordReadingSpan,
     resetActiveClock,
     resetReadingMetrics,
-  } = useReadingMetrics(book.id, loading || Boolean(error) || showSettings || showToc);
+  } = useReadingMetrics(book.id, loading || Boolean(error) || showSettings || showToc || Boolean(pendingConfirm));
   const recordReadingSpanRef = useRef(recordReadingSpan);
   recordReadingSpanRef.current = recordReadingSpan;
   const resetActiveClockRef = useRef(resetActiveClock);
@@ -1006,34 +1014,55 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
     if (savingBookmark || loading || error) return;
     const { cfi, pct } = resolveCurrentCfiAndPct();
     if (!cfi) return;
+
+    if (activePageBookmarks.length > 0) {
+      const targets = [...activePageBookmarks];
+      setPendingConfirm({
+        title: 'Remove Page Bookmark',
+        message: `Remove ${
+          targets.length === 1
+            ? `the bookmark "${targets[0].label || targets[0].chapter || `Location (${targets[0].percentage}%)`}"`
+            : `all ${targets.length} bookmarks`
+        } on this page?`,
+        confirmLabel: 'Remove Bookmark',
+        action: async () => {
+          setSavingBookmark(true);
+          try {
+            let nextList = bookmarks;
+            for (const bm of targets) {
+              nextList = await deleteEpubBookmark(book.id, bm.id, isSignedInRef.current);
+            }
+            setBookmarks(nextList);
+            showBookmarkToast('Bookmark removed');
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Unable to update bookmark.');
+          } finally {
+            setSavingBookmark(false);
+          }
+        },
+      });
+      return;
+    }
+
     setSavingBookmark(true);
     try {
-      if (activePageBookmarks.length > 0) {
-        let nextList = bookmarks;
-        for (const bm of activePageBookmarks) {
-          nextList = await deleteEpubBookmark(book.id, bm.id, isSignedInRef.current);
-        }
-        setBookmarks(nextList);
-        showBookmarkToast('Bookmark removed');
-      } else {
-        const defaultLabel = currentChapter
-          ? chapterLocation
-            ? `${currentChapter} · Page ${chapterLocation.page}`
-            : currentChapter
-          : `Location (${pct}%)`;
-        const created = await createEpubBookmark(
-          book.id,
-          {
-            cfi,
-            label: defaultLabel,
-            chapter: currentChapter || '',
-            percentage: pct,
-          },
-          isSignedInRef.current
-        );
-        setBookmarks((prev) => [created, ...prev.filter((b) => b.id !== created.id && b.cfi !== created.cfi)]);
-        showBookmarkToast('Page bookmarked');
-      }
+      const defaultLabel = currentChapter
+        ? chapterLocation
+          ? `${currentChapter} · Page ${chapterLocation.page}`
+          : currentChapter
+        : `Location (${pct}%)`;
+      const created = await createEpubBookmark(
+        book.id,
+        {
+          cfi,
+          label: defaultLabel,
+          chapter: currentChapter || '',
+          percentage: pct,
+        },
+        isSignedInRef.current
+      );
+      setBookmarks((prev) => [created, ...prev.filter((b) => b.id !== created.id && b.cfi !== created.cfi)]);
+      showBookmarkToast('Page bookmarked');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update bookmark.');
     } finally {
@@ -3355,7 +3384,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                 {readingMetrics.isCalibrated && (
                   <button
                     type="button"
-                    onClick={() => resetReadingMetrics('all')}
+                    onClick={() =>
+                      setPendingConfirm({
+                        title: 'Reset Reading Pace Metrics',
+                        message:
+                          'Clear your calibrated reading speed and recorded reading time across all books?',
+                        confirmLabel: 'Reset Metrics',
+                        action: () => resetReadingMetrics('all'),
+                      })
+                    }
                     className="px-2 py-1 text-[11px] font-medium rounded-md border border-current/20 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                   >
                     Reset Metrics
@@ -3729,7 +3766,15 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
                             </button>
                             <button
                               type="button"
-                              onClick={() => void handleDeleteBookmarkById(bm.id)}
+                              onClick={() => {
+                                const displayName = bm.label || bm.chapter || `Location (${bm.percentage}%)`;
+                                setPendingConfirm({
+                                  title: 'Delete Bookmark',
+                                  message: `Delete bookmark "${displayName}" (${bm.percentage}%)?`,
+                                  confirmLabel: 'Delete Bookmark',
+                                  action: () => handleDeleteBookmarkById(bm.id),
+                                });
+                              }}
                               title="Delete bookmark"
                               aria-label={`Delete bookmark ${bm.label || bm.chapter || `${bm.percentage}%`}`}
                               className="px-2.5 flex items-center justify-center text-current/50 hover:text-red-600 dark:hover:text-red-400 cursor-pointer shrink-0"
@@ -4112,6 +4157,28 @@ export function EpubReaderModal({ book, isSignedIn = false, onClose, onProgressU
       {/* Word Selection Lookup Menu & Reader Settings Page */}
       {renderSelectionMenu()}
       {renderSettingsModal()}
+
+      <ConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Delete'}
+        surfaceTheme={theme}
+        busy={confirmBusy}
+        onConfirm={async () => {
+          if (!pendingConfirm || confirmBusy) return;
+          setConfirmBusy(true);
+          try {
+            await pendingConfirm.action();
+            setPendingConfirm(null);
+          } finally {
+            setConfirmBusy(false);
+          }
+        }}
+        onCancel={() => {
+          if (!confirmBusy) setPendingConfirm(null);
+        }}
+      />
     </div>
   );
 }

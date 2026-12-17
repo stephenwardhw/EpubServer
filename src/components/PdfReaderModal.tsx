@@ -30,6 +30,7 @@ import {
 } from '../hooks/useReaderDisplaySettings';
 import { countWordsInText, formatRemainingDuration, useReadingMetrics } from '../hooks/useReadingMetrics';
 import type { Book } from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -96,12 +97,20 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
   } = useReaderDisplaySettings();
   const wakeLockStatus = useScreenWakeLock(keepScreenOn);
 
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    action: () => Promise<void> | void;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
   const {
     summary: readingMetrics,
     recordReadingSpan,
     resetActiveClock,
     resetReadingMetrics,
-  } = useReadingMetrics(book.id, loading || Boolean(error) || showSettings);
+  } = useReadingMetrics(book.id, loading || Boolean(error) || showSettings || Boolean(pendingConfirm));
   const recordReadingSpanRef = useRef(recordReadingSpan);
   recordReadingSpanRef.current = recordReadingSpan;
   const resetActiveClockRef = useRef(resetActiveClock);
@@ -1062,7 +1071,15 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
                   {readingMetrics.isCalibrated && (
                     <button
                       type="button"
-                      onClick={() => resetReadingMetrics('all')}
+                      onClick={() =>
+                        setPendingConfirm({
+                          title: 'Reset Reading Pace Metrics',
+                          message:
+                            'Clear your calibrated reading speed and recorded reading time across all books?',
+                          confirmLabel: 'Reset Metrics',
+                          action: () => resetReadingMetrics('all'),
+                        })
+                      }
                       className="px-2 py-1 text-[11px] font-medium rounded-md border border-stone-600 hover:bg-white/10 cursor-pointer"
                     >
                       Reset Metrics
@@ -1101,6 +1118,28 @@ export function PdfReaderModal({ book, isSignedIn = false, onClose, onProgressUp
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Reset'}
+        surfaceTheme="night"
+        busy={confirmBusy}
+        onConfirm={async () => {
+          if (!pendingConfirm || confirmBusy) return;
+          setConfirmBusy(true);
+          try {
+            await pendingConfirm.action();
+            setPendingConfirm(null);
+          } finally {
+            setConfirmBusy(false);
+          }
+        }}
+        onCancel={() => {
+          if (!confirmBusy) setPendingConfirm(null);
+        }}
+      />
     </div>
   );
 }

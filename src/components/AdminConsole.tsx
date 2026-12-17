@@ -79,6 +79,7 @@ import type {
 } from '../types';
 import { AdminPaginationBar, paginateItems, type AdminPageSizeOption } from './AdminPaginationBar';
 import { BookCover } from './BookCover';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface AdminConsoleProps {
   user: User | null;
@@ -302,6 +303,31 @@ export function AdminConsole({
   // Editable public page & modal copy
   const [siteTextForm, setSiteTextForm] = useState<SiteTextConfig>(() => resolveSiteText());
   const [savingSiteText, setSavingSiteText] = useState(false);
+
+  // Destructive-action confirmation modal
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone?: 'danger' | 'warning';
+    action: () => Promise<void> | void;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const runConfirmedAction = async () => {
+    if (!pendingConfirm || confirmBusy) return;
+    setConfirmBusy(true);
+    setError('');
+    try {
+      await pendingConfirm.action();
+      setPendingConfirm(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Operation failed');
+      setPendingConfirm(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
 
   const loadDuplicates = useCallback(async () => {
     if (!user || user.role !== 'admin') return;
@@ -659,8 +685,7 @@ export function AdminConsole({
     }
   };
 
-  const handleSaveBookEdit = async (e: FormEvent) => {
-    e.preventDefault();
+  const performSaveBookEdit = async () => {
     if (!editingBook) return;
     setError('');
     const parsedOrder =
@@ -715,6 +740,33 @@ export function AdminConsole({
     } finally {
       setSavingBookEdit(false);
     }
+  };
+
+  const handleSaveBookEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingBook) return;
+    setError('');
+    const parsedOrder =
+      editForm.seriesIndex.trim() === '' ? null : Number(editForm.seriesIndex.trim());
+    if (parsedOrder !== null && !Number.isFinite(parsedOrder)) {
+      setError('Series order must be a valid number.');
+      return;
+    }
+    if (!editCoverFile && !selectedOnlineCover && editRemoveCover) {
+      const targetBook = editingBook;
+      setPendingConfirm({
+        title: 'Remove Custom Cover',
+        message: `Permanently delete the custom cover image for "${targetBook.title}"? ${
+          targetBook.format === 'epub'
+            ? 'The embedded EPUB cover will be shown instead.'
+            : 'A generated fallback cover will be shown instead.'
+        }`,
+        confirmLabel: 'Remove Cover & Save',
+        action: performSaveBookEdit,
+      });
+      return;
+    }
+    await performSaveBookEdit();
   };
 
   const handleInlineGenreSave = async (bookId: number, nextGenreRaw: string) => {
@@ -1002,7 +1054,7 @@ export function AdminConsole({
     }
   };
 
-  const handleRemoveFromSeries = async (book: Book) => {
+  const performRemoveFromSeries = async (book: Book) => {
     setError('');
     try {
       await updateAdminBook(book.id, { series: '', seriesIndex: null });
@@ -1012,6 +1064,15 @@ export function AdminConsole({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to remove volume from series');
     }
+  };
+
+  const handleRemoveFromSeries = (book: Book) => {
+    setPendingConfirm({
+      title: 'Remove from Series',
+      message: `Remove "${book.title}" from the "${book.series}" series? The book itself will remain in your catalogue.`,
+      confirmLabel: 'Remove from Series',
+      action: () => performRemoveFromSeries(book),
+    });
   };
 
   const handleInternetSearch = async (e: FormEvent) => {
@@ -1166,22 +1227,32 @@ export function AdminConsole({
     }
   };
 
-  const handleDeleteDuplicateExtras = async (group: DuplicateGroup) => {
+  const handleDeleteDuplicateExtras = (group: DuplicateGroup) => {
     const keepId = dupSelectedKeep[group.groupKey] || group.suggestedKeepId;
     const toDelete = group.books.filter((b) => b.id !== keepId).map((b) => b.id);
     if (toDelete.length === 0) return;
-    setDupDeletingKey(group.groupKey);
-    setError('');
-    try {
-      const res = await deleteDuplicateBatch(toDelete);
-      showNotice(`Deleted ${res.deletedCount} extra duplicate copy(ies).`);
-      await Promise.all([loadAdminData(), loadDuplicates()]);
-      onCatalogChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to remove duplicates');
-    } finally {
-      setDupDeletingKey(null);
-    }
+    const keepBook = group.books.find((b) => b.id === keepId);
+    const countLabel = `${toDelete.length} extra ${toDelete.length === 1 ? 'copy' : 'copies'}`;
+
+    setPendingConfirm({
+      title: `Delete ${toDelete.length} Extra ${toDelete.length === 1 ? 'Copy' : 'Copies'}`,
+      message: `Keep "${keepBook?.title || 'selected copy'}" (ID #${keepId}) and permanently delete ${countLabel} from disk and database? This cannot be undone.`,
+      confirmLabel: `Delete ${toDelete.length} ${toDelete.length === 1 ? 'Copy' : 'Copies'}`,
+      action: async () => {
+        setDupDeletingKey(group.groupKey);
+        setError('');
+        try {
+          const res = await deleteDuplicateBatch(toDelete);
+          showNotice(`Deleted ${res.deletedCount} extra duplicate copy(ies).`);
+          await Promise.all([loadAdminData(), loadDuplicates()]);
+          onCatalogChanged();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to remove duplicates');
+        } finally {
+          setDupDeletingKey(null);
+        }
+      },
+    });
   };
 
   const handleIgnoreDuplicateGroup = async (group: DuplicateGroup) => {
@@ -1219,16 +1290,23 @@ export function AdminConsole({
     }
   };
 
-  const handleDeleteSingleDuplicate = async (book: Book) => {
-    setError('');
-    try {
-      await deleteAdminBook(book.id);
-      showNotice(`Deleted "${book.title}".`);
-      await Promise.all([loadAdminData(), loadDuplicates()]);
-      onCatalogChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete book');
-    }
+  const handleDeleteSingleDuplicate = (book: Book) => {
+    setPendingConfirm({
+      title: 'Delete Duplicate Copy',
+      message: `Permanently delete "${book.title}" (${book.format.toUpperCase()}, ${formatBytes(book.fileSize)}) from disk and database? This cannot be undone.`,
+      confirmLabel: 'Delete Copy',
+      action: async () => {
+        setError('');
+        try {
+          await deleteAdminBook(book.id);
+          showNotice(`Deleted "${book.title}".`);
+          await Promise.all([loadAdminData(), loadDuplicates()]);
+          onCatalogChanged();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to delete book');
+        }
+      },
+    });
   };
 
   const navItems: Array<{ id: AdminSection; label: string; icon: typeof HardDrive }> = [
@@ -1973,12 +2051,22 @@ export function AdminConsole({
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              await deleteAdminBook(book.id);
-                              showNotice(`Removed "${book.title}".`);
-                              await loadAdminData();
-                              onCatalogChanged();
+                            onClick={() => {
+                              setPendingConfirm({
+                                title: 'Delete Book',
+                                message: `Permanently delete "${book.title}" by ${book.author} from the catalogue and disk? All reading progress and bookmarks for this book will also be removed. This cannot be undone.`,
+                                confirmLabel: 'Delete Book',
+                                action: async () => {
+                                  await deleteAdminBook(book.id);
+                                  setSelectedBookIds((prev) => prev.filter((id) => id !== book.id));
+                                  showNotice(`Removed "${book.title}".`);
+                                  await loadAdminData();
+                                  onCatalogChanged();
+                                },
+                              });
                             }}
+                            title={`Delete "${book.title}"`}
+                            aria-label={`Delete "${book.title}"`}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -2870,11 +2958,19 @@ export function AdminConsole({
                         <button
                           type="button"
                           disabled={u.id === user.id}
-                          onClick={async () => {
-                            await deleteAdminUser(u.id);
-                            await loadAdminData();
+                          onClick={() => {
+                            setPendingConfirm({
+                              title: 'Delete User Account',
+                              message: `Permanently delete user "${u.username}" (${u.email}) along with their personal reading progress and bookmarks? This cannot be undone.`,
+                              confirmLabel: 'Delete User',
+                              action: async () => {
+                                await deleteAdminUser(u.id);
+                                showNotice(`Deleted user "${u.username}".`);
+                                await loadAdminData();
+                              },
+                            });
                           }}
-                          className="px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 disabled:opacity-40 cursor-pointer"
+                          className="px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
                         >
                           Delete
                         </button>
@@ -3117,7 +3213,18 @@ export function AdminConsole({
                 <button
                   type="button"
                   onClick={() =>
-                    handleResetSiteTextKeys(Object.keys(DEFAULT_SITE_TEXT) as Array<keyof SiteTextConfig>, 'all')
+                    setPendingConfirm({
+                      title: 'Reset All Page Text',
+                      message:
+                        'Reset all page headings, labels, and dialog text in the editor back to default values? You can still reload before clicking Save Page Text.',
+                      confirmLabel: 'Reset to Defaults',
+                      tone: 'warning',
+                      action: () =>
+                        handleResetSiteTextKeys(
+                          Object.keys(DEFAULT_SITE_TEXT) as Array<keyof SiteTextConfig>,
+                          'all'
+                        ),
+                    })
                   }
                   className="px-3.5 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 cursor-pointer"
                 >
@@ -4169,6 +4276,19 @@ export function AdminConsole({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
+        tone={pendingConfirm?.tone || 'danger'}
+        busy={confirmBusy}
+        onConfirm={runConfirmedAction}
+        onCancel={() => {
+          if (!confirmBusy) setPendingConfirm(null);
+        }}
+      />
     </div>
   );
 }
