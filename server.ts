@@ -376,8 +376,11 @@ async function startServer() {
       email: string;
       role: 'admin';
       is_active: number;
+      default_genre: string;
       created_at: string;
-    }>('SELECT id, username, email, role, is_active, created_at FROM users WHERE id = ?', [inserted.insertId]);
+    }>('SELECT id, username, email, role, is_active, default_genre, created_at FROM users WHERE id = ?', [
+      inserted.insertId,
+    ]);
 
     if (!created) {
       res.status(500).json({ error: 'Failed to create administrator account.' });
@@ -528,10 +531,11 @@ async function startServer() {
       role: 'reader' | 'admin';
       is_active: number;
       email_verified: number;
+      default_genre: string;
       verification_expires_at: string | Date | null;
       created_at: string;
     }>(
-      'SELECT id, username, email, role, is_active, email_verified, verification_expires_at, created_at FROM users WHERE verification_token_hash = ?',
+      'SELECT id, username, email, role, is_active, email_verified, default_genre, verification_expires_at, created_at FROM users WHERE verification_token_hash = ?',
       [tokenHash]
     );
 
@@ -559,6 +563,7 @@ async function startServer() {
       role: user.role,
       is_active: user.is_active,
       email_verified: 1,
+      default_genre: user.default_genre || '',
       created_at: user.created_at,
     };
 
@@ -608,9 +613,10 @@ async function startServer() {
       role: 'reader' | 'admin';
       is_active: number;
       email_verified: number;
+      default_genre: string;
       created_at: string;
     }>(
-      'SELECT id, username, email, password_hash, role, is_active, email_verified, created_at FROM users WHERE username = ? OR email = ?',
+      'SELECT id, username, email, password_hash, role, is_active, email_verified, default_genre, created_at FROM users WHERE username = ? OR email = ?',
       [identifier, identifier.toLowerCase()]
     );
 
@@ -638,6 +644,7 @@ async function startServer() {
       role: user.role,
       is_active: user.is_active,
       email_verified: user.email_verified,
+      default_genre: user.default_genre || '',
       created_at: user.created_at,
     };
 
@@ -653,6 +660,50 @@ async function startServer() {
 
   app.get('/api/auth/me', requireAuth, (req, res) => {
     res.json({ user: req.user });
+  });
+
+  app.patch('/api/auth/preferences', requireAuth, async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ') && !authHeader.startsWith('Basic ')) {
+      const hasCustomHeader = Boolean(req.headers['x-requested-with']);
+      const originHeader = req.headers.origin;
+      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      let originMatchesHost = false;
+      if (originHeader && expectedHost) {
+        try {
+          originMatchesHost = new URL(originHeader).host === expectedHost;
+        } catch {
+          originMatchesHost = false;
+        }
+      }
+      if (!hasCustomHeader && !originMatchesHost) {
+        res.status(403).json({ error: 'Cross-origin preference updates are not permitted.' });
+        return;
+      }
+    }
+
+    const rawGenre = typeof req.body?.defaultGenre === 'string' ? req.body.defaultGenre.trim() : '';
+    const cleanedGenre = !rawGenre || rawGenre.toLowerCase() === 'all' ? '' : rawGenre.slice(0, 128);
+
+    await dbRun('UPDATE users SET default_genre = ? WHERE id = ?', [cleanedGenre, req.user!.id]);
+    const updated = await dbGet<{
+      id: number;
+      username: string;
+      email: string;
+      role: 'reader' | 'admin';
+      is_active: number;
+      email_verified: number;
+      default_genre: string;
+      created_at: string;
+    }>(
+      'SELECT id, username, email, role, is_active, email_verified, default_genre, created_at FROM users WHERE id = ?',
+      [req.user!.id]
+    );
+
+    res.json({
+      defaultGenre: updated?.default_genre ?? cleanedGenre,
+      user: updated || { ...req.user!, default_genre: cleanedGenre },
+    });
   });
 
   // Public Library Catalog API

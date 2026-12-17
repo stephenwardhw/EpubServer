@@ -71,6 +71,9 @@ export function getAuthToken(): string | null {
 
 async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
   if (authToken) {
     headers.set('Authorization', `Bearer ${authToken}`);
   }
@@ -141,6 +144,9 @@ export async function fetchAuthStatus(): Promise<{
       user: User | null;
     }>('/api/auth/status');
     setLocalProgressUserId(status.user?.id ?? null);
+    if (status.user && typeof status.user.default_genre === 'string') {
+      saveLocalDefaultGenre(status.user.default_genre, status.user.id);
+    }
     saveOfflineAuthStatus(status);
     return status;
   } catch (err) {
@@ -246,6 +252,114 @@ export async function logoutAccount(): Promise<void> {
     await apiRequest('/api/auth/logout', { method: 'POST' });
   } catch {
     // Ignore network error on logout
+  }
+}
+
+const DEFAULT_GENRE_STORAGE_KEY = 'bookshelf_default_genre_v1';
+
+interface StoredDefaultGenres {
+  guest?: string;
+  users?: Record<string, string>;
+}
+
+function normalizeGenreChoice(genre: string | undefined | null): string {
+  const trimmed = String(genre || '').trim();
+  return !trimmed || trimmed.toLowerCase() === 'all' ? 'all' : trimmed;
+}
+
+export function readSavedDefaultGenre(userId: number | null): string {
+  if (typeof window === 'undefined') return 'all';
+  try {
+    const raw = window.localStorage.getItem(DEFAULT_GENRE_STORAGE_KEY);
+    if (!raw) return 'all';
+    const parsed = JSON.parse(raw) as StoredDefaultGenres;
+    if (userId !== null) {
+      return normalizeGenreChoice(parsed?.users?.[String(userId)]);
+    }
+    return normalizeGenreChoice(parsed?.guest);
+  } catch {
+    return 'all';
+  }
+}
+
+export function saveLocalDefaultGenre(genre: string | undefined | null, userId: number | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(DEFAULT_GENRE_STORAGE_KEY);
+    const parsed: StoredDefaultGenres = raw ? (JSON.parse(raw) as StoredDefaultGenres) : {};
+    const clean = normalizeGenreChoice(genre);
+    const value = clean === 'all' ? '' : clean;
+    if (userId !== null) {
+      parsed.users = { ...(parsed.users || {}), [String(userId)]: value };
+    } else {
+      parsed.guest = value;
+    }
+    window.localStorage.setItem(DEFAULT_GENRE_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function resolveStartupDefaultGenre(user: User | null): string {
+  if (user) {
+    if (typeof user.default_genre === 'string') {
+      return normalizeGenreChoice(user.default_genre);
+    }
+    return readSavedDefaultGenre(user.id);
+  }
+  const cachedUser = readOfflineAuthStatus()?.user;
+  if (cachedUser) {
+    if (typeof cachedUser.default_genre === 'string' && cachedUser.default_genre.trim()) {
+      return normalizeGenreChoice(cachedUser.default_genre);
+    }
+    const userScoped = readSavedDefaultGenre(cachedUser.id);
+    if (userScoped !== 'all') return userScoped;
+  }
+  return readSavedDefaultGenre(null);
+}
+
+export async function updateUserDefaultGenre(
+  defaultGenre: string,
+  user: User | null
+): Promise<{ defaultGenre: string; user: User | null; syncedToServer: boolean }> {
+  const normalized = normalizeGenreChoice(defaultGenre);
+  const payloadValue = normalized === 'all' ? '' : normalized;
+  const userId = user?.id ?? null;
+
+  saveLocalDefaultGenre(payloadValue, userId);
+
+  if (user) {
+    const cached = readOfflineAuthStatus();
+    if (cached?.user && cached.user.id === user.id) {
+      saveOfflineAuthStatus({
+        ...cached,
+        user: { ...cached.user, default_genre: payloadValue },
+      });
+    }
+  }
+
+  if (!user || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { defaultGenre: normalized, user: user ? { ...user, default_genre: payloadValue } : null, syncedToServer: false };
+  }
+
+  try {
+    const res = await apiRequest<{ defaultGenre: string; user: User }>('/api/auth/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify({ defaultGenre: payloadValue }),
+    });
+    const serverGenre = normalizeGenreChoice(res.defaultGenre);
+    saveLocalDefaultGenre(res.defaultGenre, user.id);
+    const cached = readOfflineAuthStatus();
+    if (cached?.user && cached.user.id === user.id && res.user) {
+      saveOfflineAuthStatus({ ...cached, user: res.user });
+    }
+    return { defaultGenre: serverGenre, user: res.user, syncedToServer: true };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 401 || status === 403) {
+      throw err;
+    }
+    return { defaultGenre: normalized, user: { ...user, default_genre: payloadValue }, syncedToServer: false };
   }
 }
 

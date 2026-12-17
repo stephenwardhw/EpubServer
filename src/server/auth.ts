@@ -12,6 +12,7 @@ export interface AuthUser {
   role: UserRole;
   is_active: number;
   email_verified?: number;
+  default_genre?: string;
   created_at: string;
 }
 
@@ -205,7 +206,7 @@ async function resolveUserFromBasicAuth(authHeader: string): Promise<AuthUser | 
     if (!identifier || !password) return null;
 
     const row = await dbGet<AuthUser & { password_hash: string }>(
-      'SELECT id, username, email, password_hash, role, is_active, email_verified, created_at FROM users WHERE (username = ? OR email = ?) AND is_active = 1',
+      'SELECT id, username, email, password_hash, role, is_active, email_verified, default_genre, created_at FROM users WHERE (username = ? OR email = ?) AND is_active = 1',
       [identifier, identifier.toLowerCase()]
     );
     if (!row || row.email_verified === 0 || !verifyPassword(password, row.password_hash)) {
@@ -218,6 +219,7 @@ async function resolveUserFromBasicAuth(authHeader: string): Promise<AuthUser | 
       role: row.role,
       is_active: row.is_active,
       email_verified: row.email_verified,
+      default_genre: row.default_genre || '',
       created_at: row.created_at,
     };
   } catch {
@@ -233,7 +235,7 @@ export async function attachUserIfPresent(req: Request, _res: Response, next: Ne
     const payload = verifySessionToken(token);
     if (payload) {
       const user = await dbGet<AuthUser>(
-        'SELECT id, username, email, role, is_active, email_verified, created_at FROM users WHERE id = ? AND is_active = 1',
+        'SELECT id, username, email, role, is_active, email_verified, default_genre, created_at FROM users WHERE id = ? AND is_active = 1',
         [payload.sub]
       );
       if (user) {
@@ -258,7 +260,7 @@ export async function attachUserIfPresent(req: Request, _res: Response, next: Ne
     const payload = verifySessionToken(cookieToken);
     if (payload) {
       const user = await dbGet<AuthUser>(
-        'SELECT id, username, email, role, is_active, email_verified, created_at FROM users WHERE id = ? AND is_active = 1',
+        'SELECT id, username, email, role, is_active, email_verified, default_genre, created_at FROM users WHERE id = ? AND is_active = 1',
         [payload.sub]
       );
       if (user) {

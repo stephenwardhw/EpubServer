@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Search,
   Smartphone,
+  Star,
   Sun,
   X,
 } from 'lucide-react';
@@ -22,7 +23,10 @@ import {
   fetchBooks,
   prefetchBookMedia,
   prefetchCurrentMedia,
+  readSavedDefaultGenre,
+  resolveStartupDefaultGenre,
   setBookReadStatus,
+  updateUserDefaultGenre,
 } from '../api';
 import { useOfflineBookIds, useOnlineStatus } from '../hooks/usePWAInstall';
 import {
@@ -47,6 +51,7 @@ interface PublicLibraryProps {
   onReadBook: (book: Book) => void;
   onOpenOpds: () => void;
   onOpenAuth: (reason?: string) => void;
+  onUserUpdated?: (user: User) => void;
   refreshSignal: number;
 }
 
@@ -76,6 +81,7 @@ export function PublicLibrary({
   onReadBook,
   onOpenOpds,
   onOpenAuth,
+  onUserUpdated,
   refreshSignal,
 }: PublicLibraryProps) {
   const siteText = resolveSiteText(siteTextProp ?? meta?.siteText);
@@ -88,7 +94,13 @@ export function PublicLibrary({
   const [error, setError] = useState('');
 
   const [query, setQuery] = useState('');
-  const [selectedGenre, setSelectedGenre] = useState('all');
+  const [defaultGenre, setDefaultGenre] = useState<string>(() => resolveStartupDefaultGenre(user));
+  const [selectedGenre, setSelectedGenre] = useState<string>(() => resolveStartupDefaultGenre(user));
+  const [savingDefaultGenre, setSavingDefaultGenre] = useState(false);
+  const [defaultGenreNotice, setDefaultGenreNotice] = useState('');
+  const hasUserChangedGenreRef = useRef(false);
+  const prevUserIdRef = useRef<number | null>(user?.id ?? null);
+  const defaultGenreNoticeTimerRef = useRef<number | null>(null);
   const [selectedAuthor, setSelectedAuthor] = useState('all');
   const [selectedSeries, setSelectedSeries] = useState('all');
   const [selectedFormat, setSelectedFormat] = useState<'all' | 'epub' | 'pdf' | 'audio'>('all');
@@ -213,6 +225,35 @@ export function PublicLibrary({
   }, [user?.id]);
 
   useEffect(() => {
+    const nextUserId = user?.id ?? null;
+    const userChanged = prevUserIdRef.current !== nextUserId;
+    prevUserIdRef.current = nextUserId;
+
+    const resolvedDefault = user
+      ? user.default_genre?.trim() || 'all'
+      : readSavedDefaultGenre(null);
+
+    if (userChanged) {
+      hasUserChangedGenreRef.current = false;
+      setDefaultGenre(resolvedDefault);
+      setSelectedGenre(resolvedDefault);
+    } else {
+      setDefaultGenre(resolvedDefault);
+      if (!hasUserChangedGenreRef.current && selectedGenre !== resolvedDefault) {
+        setSelectedGenre(resolvedDefault);
+      }
+    }
+  }, [user?.id, user?.default_genre]);
+
+  useEffect(() => {
+    return () => {
+      if (defaultGenreNoticeTimerRef.current) {
+        window.clearTimeout(defaultGenreNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const syncLocalProgress = () => {
       setBooks((prev) => applyPendingOfflineProgressToBooks(prev));
       setSelectedBook((prev) =>
@@ -316,6 +357,43 @@ export function PublicLibrary({
     }
   };
 
+  const selectActiveGenre = (genre: string) => {
+    hasUserChangedGenreRef.current = true;
+    setSelectedGenre(genre);
+  };
+
+  const handleSetDefaultGenre = async (nextGenre: string, alsoFilterToIt = true) => {
+    setSavingDefaultGenre(true);
+    setError('');
+    try {
+      const res = await updateUserDefaultGenre(nextGenre, user);
+      setDefaultGenre(res.defaultGenre);
+      if (alsoFilterToIt) {
+        hasUserChangedGenreRef.current = true;
+        setSelectedGenre(res.defaultGenre);
+      }
+      if (res.user && onUserUpdated) {
+        onUserUpdated(res.user);
+      }
+      setDefaultGenreNotice(
+        res.defaultGenre === 'all'
+          ? 'Default cleared (opens on All Genres)'
+          : `Default set to ${res.defaultGenre}`
+      );
+      if (defaultGenreNoticeTimerRef.current) {
+        window.clearTimeout(defaultGenreNoticeTimerRef.current);
+      }
+      defaultGenreNoticeTimerRef.current = window.setTimeout(() => {
+        setDefaultGenreNotice('');
+        defaultGenreNoticeTimerRef.current = null;
+      }, 2600);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save default genre preference.');
+    } finally {
+      setSavingDefaultGenre(false);
+    }
+  };
+
   const isUnfiltered =
     !query.trim() &&
     selectedGenre === 'all' &&
@@ -348,9 +426,11 @@ export function PublicLibrary({
     if (isUnfiltered) {
       return latestInProgressBooks[0] || null;
     }
-    if (!rememberedResumeBook) return null;
-    const fromCurrent = books.find((b) => b.id === rememberedResumeBook.id);
-    const candidate = fromCurrent || rememberedResumeBook;
+    const candidate =
+      (rememberedResumeBook && (books.find((b) => b.id === rememberedResumeBook.id) || rememberedResumeBook)) ||
+      latestInProgressBooks[0] ||
+      null;
+    if (!candidate) return null;
     const effective = resolveEffectiveBookProgress(candidate);
     if (!effective || effective.isRead || (effective.percentage <= 0 && !effective.location)) {
       return null;
@@ -716,7 +796,7 @@ export function PublicLibrary({
             >
               <button
                 type="button"
-                onClick={() => setSelectedGenre('all')}
+                onClick={() => selectActiveGenre('all')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   selectedGenre === 'all'
                     ? 'bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917]'
@@ -729,7 +809,7 @@ export function PublicLibrary({
                 <button
                   key={g.name}
                   type="button"
-                  onClick={() => setSelectedGenre(g.name)}
+                  onClick={() => selectActiveGenre(g.name)}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     selectedGenre === g.name
                       ? 'bg-[#1C1917] text-white dark:bg-[#F5F2EB] dark:text-[#1C1917]'
@@ -745,7 +825,7 @@ export function PublicLibrary({
                   value={selectedInOverflow ? selectedGenre : '__more__'}
                   onChange={(e) => {
                     if (e.target.value !== '__more__') {
-                      setSelectedGenre(e.target.value);
+                      selectActiveGenre(e.target.value);
                     }
                   }}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer shrink-0 focus:outline-none focus:ring-2 focus:ring-[#9A3412] ${
@@ -768,6 +848,67 @@ export function PublicLibrary({
               {books.length} {books.length === 1 ? 'volume' : 'volumes'}
             </p>
           </div>
+
+          {!authRequiredError && (sortedGenres.length > 0 || defaultGenre !== 'all') && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500 dark:text-stone-400">
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="primary-genre-select" className="inline-flex items-center gap-1.5 font-medium">
+                  <Star
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      defaultGenre !== 'all'
+                        ? 'text-[#9A3412] dark:text-[#FDBA74] fill-current'
+                        : 'text-stone-400'
+                    }`}
+                  />
+                  <span>Primary startup genre:</span>
+                </label>
+                <select
+                  id="primary-genre-select"
+                  aria-label="Primary genre filter on startup"
+                  disabled={savingDefaultGenre}
+                  value={defaultGenre}
+                  onChange={(e) => void handleSetDefaultGenre(e.target.value, true)}
+                  className="max-w-[14rem] truncate px-2.5 py-1 text-xs font-medium rounded-md border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1A1816] text-[#1C1917] dark:text-[#F5F2EB] focus:outline-none focus:ring-2 focus:ring-[#9A3412] cursor-pointer disabled:opacity-50"
+                >
+                  <option value="all">All Genres (no default)</option>
+                  {defaultGenre !== 'all' && !sortedGenres.some((g) => g.name === defaultGenre) && (
+                    <option value={defaultGenre}>{defaultGenre}</option>
+                  )}
+                  {sortedGenres.map((g) => (
+                    <option key={g.name} value={g.name}>
+                      {g.name} ({g.count})
+                    </option>
+                  ))}
+                </select>
+                {selectedGenre !== 'all' && selectedGenre !== defaultGenre && (
+                  <button
+                    type="button"
+                    disabled={savingDefaultGenre}
+                    onClick={() => void handleSetDefaultGenre(selectedGenre, false)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-stone-300 dark:border-stone-700 text-[#9A3412] dark:text-[#FDBA74] hover:bg-stone-100 dark:hover:bg-stone-800 font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    <Star className="w-3 h-3" />
+                    <span>Set &ldquo;{selectedGenre}&rdquo; as default</span>
+                  </button>
+                )}
+                {defaultGenre !== 'all' && (
+                  <button
+                    type="button"
+                    disabled={savingDefaultGenre}
+                    onClick={() => void handleSetDefaultGenre('all', selectedGenre === defaultGenre)}
+                    className="px-2 py-1 rounded-md text-stone-500 hover:text-[#1C1917] dark:hover:text-white hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer disabled:opacity-50"
+                  >
+                    Clear default
+                  </button>
+                )}
+              </div>
+              {defaultGenreNotice && (
+                <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                  {defaultGenreNotice}
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Catalog Grid */}
           {authRequiredError ? (
@@ -819,7 +960,7 @@ export function PublicLibrary({
                   type="button"
                   onClick={() => {
                     setQuery('');
-                    setSelectedGenre('all');
+                    selectActiveGenre('all');
                     setSelectedAuthor('all');
                     setSelectedSeries('all');
                     setSelectedFormat('all');

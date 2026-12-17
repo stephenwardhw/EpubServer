@@ -327,6 +327,7 @@ export default function App() {
           }}
           onOpenOpds={() => setShowOpdsModal(true)}
           onOpenAuth={(reason) => openAuthModal(hasAdmin ? 'login' : 'setup-admin', reason)}
+          onUserUpdated={(updatedUser) => setUser(updatedUser)}
           refreshSignal={refreshSignal}
         />
       )}

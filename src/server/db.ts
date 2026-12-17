@@ -200,6 +200,7 @@ async function createSchema(): Promise<void> {
         email_verified TINYINT(1) NOT NULL DEFAULT 1,
         verification_token_hash VARCHAR(128) NOT NULL DEFAULT '',
         verification_expires_at DATETIME NULL DEFAULT NULL,
+        default_genre VARCHAR(128) NOT NULL DEFAULT '',
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
@@ -305,6 +306,7 @@ async function createSchema(): Promise<void> {
         email_verified INTEGER NOT NULL DEFAULT 1,
         verification_token_hash TEXT NOT NULL DEFAULT '',
         verification_expires_at TEXT DEFAULT NULL,
+        default_genre TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
@@ -414,6 +416,11 @@ async function ensureUsersExtraColumns(): Promise<void> {
         `ALTER TABLE users ADD COLUMN verification_expires_at DATETIME NULL DEFAULT NULL AFTER verification_token_hash`
       );
     }
+    if (!names.has('default_genre')) {
+      await mysqlPool.query(
+        `ALTER TABLE users ADD COLUMN default_genre VARCHAR(128) NOT NULL DEFAULT '' AFTER verification_expires_at`
+      );
+    }
   } else if (sqliteDb) {
     const cols = sqliteDb.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
     const names = new Set(cols.map((c) => c.name.toLowerCase()));
@@ -425,6 +432,9 @@ async function ensureUsersExtraColumns(): Promise<void> {
     }
     if (!names.has('verification_expires_at')) {
       sqliteDb.exec(`ALTER TABLE users ADD COLUMN verification_expires_at TEXT DEFAULT NULL`);
+    }
+    if (!names.has('default_genre')) {
+      sqliteDb.exec(`ALTER TABLE users ADD COLUMN default_genre TEXT NOT NULL DEFAULT ''`);
     }
   }
 }

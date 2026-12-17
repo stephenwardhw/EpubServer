@@ -44,6 +44,7 @@ export interface User {
   role: UserRole;
   is_active: number;
   email_verified?: number;
+  default_genre?: string;
   created_at: string;
 }
 
